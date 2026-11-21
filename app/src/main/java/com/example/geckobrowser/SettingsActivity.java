@@ -132,6 +132,10 @@ public class SettingsActivity extends Activity {
                 boolean blockAdsChanged = blockAds != getSharedPreferences("settingsPrefs",
                         MODE_PRIVATE).getBoolean("blockAds", false);
                 editor.putBoolean("blockAds", blockAds);
+                boolean ytLow = ((Switch) findViewById(R.id.ytLowThumbsToggle)).isChecked();
+                boolean ytLowChanged = ytLow != getSharedPreferences("settingsPrefs",
+                        MODE_PRIVATE).getBoolean("ytLowThumbs", false);
+                editor.putBoolean("ytLowThumbs", ytLow);
 
                 int checkedLite = ((android.widget.RadioGroup) findViewById(R.id.liteLevelGroup))
                         .getCheckedRadioButtonId();
@@ -156,7 +160,8 @@ public class SettingsActivity extends Activity {
                 editor.commit(); //needs to be commit otherwise its stopped by restart
 
                 // Engine prefs and session settings only apply to a fresh process.
-                restartApp(liteModeChanged || tabModeChanged || privateChanged || blockAdsChanged);
+                restartApp(liteModeChanged || tabModeChanged || privateChanged || blockAdsChanged
+                        || ytLowChanged);
             }
         });
 
@@ -200,6 +205,8 @@ public class SettingsActivity extends Activity {
                 prefs.getBoolean("clearTabsOnExit", false));
         ((Switch) findViewById(R.id.blockAdsToggle)).setChecked(
                 prefs.getBoolean("blockAds", false));
+        ((Switch) findViewById(R.id.ytLowThumbsToggle)).setChecked(
+                prefs.getBoolean("ytLowThumbs", false));
 
         String themeName = UiTheme.currentName(this);
         ((android.widget.RadioGroup) findViewById(R.id.themeRadioGroup)).check(

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 2,
+  "name": "GeckoBrowser low-quality YouTube thumbnails",
+  "version": "1.0",
+  "description": "Loads the smallest YouTube thumbnail (default.jpg, 120x90) instead of large ones to save data.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ytlow@geckobrowser"
+    }
+  },
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "*://*.ytimg.com/*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  }
+}

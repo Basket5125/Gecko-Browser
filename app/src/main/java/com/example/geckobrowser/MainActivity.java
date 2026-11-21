@@ -717,6 +717,7 @@ public class MainActivity extends AppCompatActivity {
             sGeckoRuntime = GeckoRuntime.create(getApplicationContext(), buildRuntimeSettings());
             applyLiteExtension();
             applyAdBlocker();
+            applyYouTubeThumbnails();
         }
         sslIndicatorView = findViewById(R.id.sslIndicatorView);
         sslIndicatorView.setVisibility(View.GONE);
@@ -989,6 +990,32 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             Log.w("GeckoBrowser", "Ad blocker package download failed", e);
             return null;
+        }
+    }
+
+    private static final String YT_LOW_ID = "ytlow@geckobrowser";
+
+    /** Optional: force the smallest YouTube thumbnails (default.jpg) to save data. */
+    private void applyYouTubeThumbnails() {
+        final org.mozilla.geckoview.WebExtensionController controller =
+                sGeckoRuntime.getWebExtensionController();
+        boolean wanted = getSharedPreferences("settingsPrefs", MODE_PRIVATE)
+                .getBoolean("ytLowThumbs", false);
+        if (wanted) {
+            controller.ensureBuiltIn("resource://android/assets/ytlow/", YT_LOW_ID)
+                    .accept(extension -> Log.d("GeckoBrowser", "YouTube thumbnail saver active"),
+                            error -> Log.w("GeckoBrowser", "YouTube thumbnail saver failed", error));
+        } else {
+            controller.list().accept(extensions -> {
+                if (extensions == null) {
+                    return;
+                }
+                for (org.mozilla.geckoview.WebExtension extension : extensions) {
+                    if (YT_LOW_ID.equals(extension.id)) {
+                        controller.uninstall(extension);
+                    }
+                }
+            });
         }
     }
 
