@@ -133,9 +133,15 @@ public class SettingsActivity extends Activity {
                         MODE_PRIVATE).getBoolean("blockAds", false);
                 editor.putBoolean("blockAds", blockAds);
 
-                s = findViewById(R.id.liteModeToggle);
-                boolean liteModeChanged = s.isChecked() != MainActivity.isLiteMode(SettingsActivity.this);
-                editor.putBoolean("liteMode", s.isChecked());
+                int checkedLite = ((android.widget.RadioGroup) findViewById(R.id.liteLevelGroup))
+                        .getCheckedRadioButtonId();
+                int liteLevel = checkedLite == R.id.liteLevel1 ? MainActivity.LITE
+                        : checkedLite == R.id.liteLevel2 ? MainActivity.MORE_LITE
+                        : checkedLite == R.id.liteLevel3 ? MainActivity.EXTRA_LITE
+                        : MainActivity.LITE_OFF;
+                boolean liteModeChanged = liteLevel != MainActivity.liteLevel(SettingsActivity.this);
+                editor.putInt("liteLevel", liteLevel);
+                editor.remove("liteMode");
                 EditText e;
 
                 e = findViewById(R.id.userAgentEditText);
@@ -181,8 +187,12 @@ public class SettingsActivity extends Activity {
         s = findViewById(R.id.homepageForNewTabsToggle);
         s.setChecked(prefs.getBoolean("homepageForNewTabs", true));
 
-        s = findViewById(R.id.liteModeToggle);
-        s.setChecked(MainActivity.isLiteMode(this));
+        int liteLevel = MainActivity.liteLevel(this);
+        ((android.widget.RadioGroup) findViewById(R.id.liteLevelGroup)).check(
+                liteLevel == MainActivity.LITE ? R.id.liteLevel1
+                        : liteLevel == MainActivity.MORE_LITE ? R.id.liteLevel2
+                        : liteLevel == MainActivity.EXTRA_LITE ? R.id.liteLevel3
+                        : R.id.liteLevelOff);
 
         ((android.widget.RadioGroup) findViewById(R.id.tabModeRadioGroup)).check(
                 MainActivity.isLiveTabsMode(this) ? R.id.tabModeLive : R.id.tabModeClassic);

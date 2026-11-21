@@ -83,3 +83,43 @@ dependencies {
     implementation "org.yaml:snakeyaml:1.26:android"
 // use updated yaml library compatible with old Android
 }
+// Lite-mode browser extensions: one per level (lite1 = Lite, lite2 = More lite,
+// lite3 = Extra lite), generated from src/main/lite into the APK assets.
+def liteSrc = file("src/main/lite")
+def liteOut = file("$buildDir/generated/liteAssets")
+def liteCss = [1: ["lite.css"], 2: ["lite.css", "more.css"], 3: ["lite.css", "more.css", "extra.css"]]
+
+task generateLiteExtensions {
+    inputs.dir(liteSrc)
+    outputs.dir(liteOut)
+    doLast {
+        project.delete(liteOut)
+        liteCss.each { level, cssFiles ->
+            def dir = new File(liteOut, "lite${level}")
+            dir.mkdirs()
+            def files = cssFiles + (level >= 2 ? ["lazy.js", "lite.js"] : [])
+            files.each { name -> new File(dir, name).text = new File(liteSrc, name).text }
+            def scripts = [[matches: ["<all_urls>"], css: cssFiles,
+                            run_at: "document_start", all_frames: true]]
+            if (level >= 2) {
+                scripts << [matches: ["<all_urls>"], js: ["lazy.js"],
+                            run_at: "document_start", all_frames: true]
+                scripts << [matches: ["<all_urls>"], js: ["lite.js"],
+                            run_at: "document_end", all_frames: false]
+            }
+            def manifest = [
+                manifest_version: 2,
+                name: "GeckoBrowser Lite ${level}",
+                version: "2.0",
+                description: "Removes expensive visual effects and unneeded downloads for slow devices.",
+                browser_specific_settings: [gecko: [id: "lite${level}@geckobrowser"]],
+                content_scripts: scripts
+            ]
+            new File(dir, "manifest.json").text =
+                    groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(manifest))
+        }
+    }
+}
+
+android.sourceSets.main.assets.srcDirs += liteOut
+preBuild.dependsOn generateLiteExtensions

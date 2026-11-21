@@ -1,0 +1,38 @@
+/*
+ * "Extra lite" (on top of lite.css + more.css): cuts optional page furniture.
+ * Only floating/overlay elements are hidden, so the page layout itself stays intact.
+ */
+
+/* Chat / support widget launchers (Intercom, Zendesk, HubSpot, Drift, Tawk, LiveChat, Crisp,
+   Freshchat, Tidio, Smartsupp - common on shop and SaaS sites). */
+#intercom-container, .intercom-lightweight-app, .intercom-launcher,
+#webWidget, iframe#launcher, .zEWidget-launcher,
+#hubspot-messages-iframe-container, #drift-widget-container, #drift-frame-controller,
+iframe[title*="chat widget" i], .tawk-min-container, #tawkchat-container,
+#chat-widget-container, #livechat-compact-container, .crisp-client,
+#fc_frame, #tidio-chat, #smartsupp-widget-container, #chatra {
+  display: none !important;
+}
+
+/* Push-notification and "install our app" prompts. */
+.onesignal-slidedown-container, #onesignal-slidedown-container, #onesignal-bell-container,
+.pushpushgo-popup, #ppg-popup, .sendpulse-prompt,
+.smartbanner, #smartbanner, .smart-app-banner, .app-banner-download {
+  display: none !important;
+}
+
+/* Cookie-consent banners that sit on top of the page (consent is declined automatically
+   where Gecko knows the site, see cookiebanners.service.mode). */
+#onetrust-banner-sdk, #onetrust-consent-sdk .onetrust-pc-dark-filter,
+#CybotCookiebotDialog, #CybotCookiebotDialogBodyUnderlay,
+.qc-cmp2-container, #qc-cmp2-container, #didomi-host,
+#usercentrics-root, #cmpbox, #cmpbox2, .cmpboxBG, #sp_message_container,
+.fc-consent-root, #truste-consent-track {
+  display: none !important;
+}
+
+/* Decorative background videos (muted, looping, without controls) never play in lite
+   modes; hide their poster layer instead of decoding a first frame. */
+video[autoplay][muted][loop]:not([controls]) {
+  visibility: hidden !important;
+}

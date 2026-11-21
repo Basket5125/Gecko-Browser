@@ -306,31 +306,57 @@
 
             </RelativeLayout>
 
-            <RelativeLayout
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:orientation="vertical"
                 android:padding="10dp">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_alignParentStart="true"
-                    android:layout_alignParentLeft="true"
-                    android:layout_toStartOf="@id/liteModeToggle"
-                    android:layout_toLeftOf="@id/liteModeToggle"
-                    android:layout_centerVertical="true"
                     android:text="@string/lite_mode"
-                    android:textSize="20sp" />
+                    android:textSize="18sp" />
 
-                <Switch
-                    android:id="@+id/liteModeToggle"
-                    android:layout_width="wrap_content"
+                <RadioGroup
+                    android:id="@+id/liteLevelGroup"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_alignParentRight="true"
-                    android:layout_alignParentEnd="true"
-                    android:layout_centerVertical="true" />
+                    android:orientation="vertical">
 
-            </RelativeLayout>
+                    <RadioButton
+                        android:id="@+id/liteLevelOff"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:text="@string/lite_level_off"
+                        android:textSize="16sp" />
+
+                    <RadioButton
+                        android:id="@+id/liteLevel1"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:text="@string/lite_level_1"
+                        android:textSize="16sp" />
+
+                    <RadioButton
+                        android:id="@+id/liteLevel2"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:text="@string/lite_level_2"
+                        android:textSize="16sp" />
+
+                    <RadioButton
+                        android:id="@+id/liteLevel3"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:text="@string/lite_level_3"
+                        android:textSize="16sp" />
+                </RadioGroup>
+            </LinearLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"

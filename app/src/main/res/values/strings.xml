@@ -18,6 +18,10 @@
     <string name="search_engine">Search Engine</string>
     <string name="search_engine_hint">duckduckgo/?q=</string>
     <string name="lite_mode">Lite mode (faster browsing)</string>
+    <string name="lite_level_off">Off</string>
+    <string name="lite_level_1">Lite – no animations, shadows or effects</string>
+    <string name="lite_level_2">More lite – also blocks ads and trackers, lazy-loads images, removes transparency (best for everyday use)</string>
+    <string name="lite_level_3">Extra lite – also skips web fonts, background workers, pop-up widgets and GIF animation (least data)</string>
     <string name="hide_white_splash">Hide White Loading Page</string>
     <string name="search_suggestions">Search suggestions while typing</string>
     <string name="tabs">Open tabs</string>

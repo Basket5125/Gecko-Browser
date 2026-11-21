@@ -88,7 +88,6 @@ public class MainActivity extends AppCompatActivity {
     private static final String MEDIA_NOTIFICATION_CHANNEL = "media_playback";
     private static GeckoSession sRetainedSession;
     private static MainActivity sActiveInstance;
-    private static final String LITE_EXTENSION_ID = "lite@geckobrowser";
     private static MediaSessionCompat sAndroidMediaSession;
     private static MediaSession sGeckoMediaSession;
 
@@ -679,7 +678,7 @@ public class MainActivity extends AppCompatActivity {
         settingsBuilder.allowJavascript(prefs.getBoolean("javascript", true));
         // Ad blocking needs the session-level filter switched on as well.
         settingsBuilder.useTrackingProtection(prefs.getBoolean("trackingProtection", true)
-                || prefs.getBoolean("blockAds", false));
+                || isAdBlockingOn(this));
         settingsBuilder.usePrivateMode(prefs.getBoolean("privateMode", false));
 
         if (prefs.getBoolean("desktopMode", false)) {
@@ -737,34 +736,99 @@ public class MainActivity extends AppCompatActivity {
      */
     private GeckoRuntimeSettings buildRuntimeSettings() {
         // GeckoView ignores configFilePath below API 21, so engine prefs go into user.js.
-        // Every pref is written in both modes so switching lite mode off restores it.
-        boolean lite = isLiteMode(this);
-        StringBuilder prefs = new StringBuilder();
+        int level = liteLevel(this);
+        java.util.LinkedHashMap<String, String> prefs = new java.util.LinkedHashMap<>();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
-            prefs.append(userPref("gfx.webrender.software", "true"));
+            prefs.put("gfx.webrender.software", "true");
             // GeckoView 118 on Android 4.4: touch scrolling (APZ) does nothing when the
             // compositor lives in the separate :gpu process. Keep it in the main process.
-            prefs.append(userPref("layers.gpu-process.enabled", "false"));
+            prefs.put("layers.gpu-process.enabled", "false");
         }
-        // Sites that honour prefers-reduced-motion drop their own animations.
-        prefs.append(userPref("ui.prefersReducedMotion", lite ? "1" : "0"));
-        // Animated GIF/APNG play once instead of looping forever.
-        prefs.append(userPref("image.animation_mode", lite ? "\"once\"" : "\"normal\""));
-        // 5 = block all autoplay (also muted video), 1 = block audible autoplay only.
-        prefs.append(userPref("media.autoplay.default", lite ? "5" : "1"));
-        // No VP9/AV1 in MSE: YouTube & co. fall back to H.264, which old phones decode in hardware.
-        prefs.append(userPref("media.mediasource.webm.enabled", lite ? "false" : "true"));
-        prefs.append(userPref("media.av1.enabled", lite ? "false" : "true"));
-        // Don't keep whole pages of back/forward history alive in RAM.
-        prefs.append(userPref("browser.sessionhistory.max_total_viewers", lite ? "0" : "-1"));
-        // Fewer intermediate reflows while a page is still loading.
-        prefs.append(userPref("content.notify.interval", lite ? "500000" : "120000"));
-        prefs.append(userPref("network.prefetch-next", lite ? "false" : "true"));
-        prefs.append(userPref("general.smoothScroll", lite ? "false" : "true"));
-        prefs.append(userPref("layout.css.backdrop-filter.enabled", lite ? "false" : "true"));
-        writeGeckoUserPrefs(prefs.toString());
+        if (level >= LITE) {
+            // Sites that honour prefers-reduced-motion drop their own animations.
+            prefs.put("ui.prefersReducedMotion", "1");
+            // Animated GIF/APNG play once instead of looping forever.
+            prefs.put("image.animation_mode", "\"once\"");
+            // Block all autoplay (also muted background video).
+            prefs.put("media.autoplay.default", "5");
+            // No VP9/AV1 in MSE: YouTube & co. fall back to H.264, decoded in hardware.
+            prefs.put("media.mediasource.webm.enabled", "false");
+            prefs.put("media.av1.enabled", "false");
+            // Don't keep whole pages of back/forward history alive in RAM.
+            prefs.put("browser.sessionhistory.max_total_viewers", "0");
+            // Fewer intermediate reflows while a page is still loading.
+            prefs.put("content.notify.interval", "500000");
+            prefs.put("network.prefetch-next", "false");
+            prefs.put("general.smoothScroll", "false");
+            prefs.put("layout.css.backdrop-filter.enabled", "false");
+        }
+        if (level >= MORE_LITE) {
+            // Videos fetch only their metadata until you press play.
+            prefs.put("media.preload.default", "1");
+            prefs.put("media.preload.auto", "1");
+            // No speculative DNS lookups / connections for links you may never open.
+            prefs.put("network.dns.disablePrefetch", "true");
+            prefs.put("network.predictor.enabled", "false");
+            prefs.put("network.http.speculative-parallel-limit", "0");
+            // Decline cookie banners automatically where Gecko knows the site.
+            prefs.put("cookiebanners.service.mode", "1");
+            prefs.put("cookiebanners.service.mode.privateBrowsing", "1");
+            // No overscroll stretch effect to draw at the page edges.
+            prefs.put("apz.overscroll.enabled", "false");
+        }
+        if (level >= EXTRA_LITE) {
+            // GIF/APNG show their first frame only.
+            prefs.put("image.animation_mode", "\"none\"");
+            // Don't download the page's own fonts (80% of sites load ~10 font files);
+            // icon fonts stay so buttons keep their symbols.
+            prefs.put("browser.display.use_document_fonts", "0");
+            prefs.put("browser.display.use_document_fonts.icon_font_allowlist", "\"" + ICON_FONTS + "\"");
+            // No background workers, pre-caching or push prompts.
+            prefs.put("dom.serviceWorkers.enabled", "false");
+            prefs.put("dom.push.enabled", "false");
+            prefs.put("dom.webnotifications.enabled", "false");
+            // Lazy images start loading closer to the screen (default 600px ahead).
+            prefs.put("dom.image-lazy-loading.root-margin.bottom", "300");
+        }
+        StringBuilder userJs = new StringBuilder();
+        for (java.util.Map.Entry<String, String> pref : prefs.entrySet()) {
+            userJs.append(userPref(pref.getKey(), pref.getValue()));
+        }
+        writeGeckoUserPrefs(userJs.toString(), prefs.keySet());
         return new GeckoRuntimeSettings.Builder().build();
     }
+
+    static final int LITE_OFF = 0;
+    static final int LITE = 1;
+    static final int MORE_LITE = 2;
+    static final int EXTRA_LITE = 3;
+
+    /** Icon fonts that keep loading in Extra lite (Gecko's Material list plus common ones). */
+    private static final String ICON_FONTS = "Material Icons, Material Icons Extended, "
+            + "Material Icons Outlined, Material Icons Round, Material Icons Sharp, "
+            + "Material Icons Two Tone, Google Material Icons, Material Symbols Outlined, "
+            + "Material Symbols Round, Material Symbols Rounded, Material Symbols Sharp, "
+            + "FontAwesome, Font Awesome 5 Free, Font Awesome 5 Brands, Font Awesome 5 Pro, "
+            + "Font Awesome 6 Free, Font Awesome 6 Brands, Font Awesome 6 Pro, "
+            + "Font Awesome 7 Free, Font Awesome 7 Brands, bootstrap-icons, "
+            + "Glyphicons Halflings, dashicons, icomoon, fontello, Ionicons, remixicon, "
+            + "tabler-icons, feather, Phosphor, boxicons, IcoFont, Line Awesome Free, "
+            + "Line Awesome Brands, la-solid-900, la-brands-400";
+
+    /** Engine prefs owned by the lite levels: dropped from prefs.js when not wanted. */
+    private static final String[] MANAGED_PREFS = {
+            "ui.prefersReducedMotion", "image.animation_mode", "media.autoplay.default",
+            "media.mediasource.webm.enabled", "media.av1.enabled",
+            "browser.sessionhistory.max_total_viewers", "content.notify.interval",
+            "network.prefetch-next", "general.smoothScroll", "layout.css.backdrop-filter.enabled",
+            "media.preload.default", "media.preload.auto", "network.dns.disablePrefetch",
+            "network.predictor.enabled", "network.http.speculative-parallel-limit",
+            "cookiebanners.service.mode", "cookiebanners.service.mode.privateBrowsing",
+            "apz.overscroll.enabled", "browser.display.use_document_fonts",
+            "browser.display.use_document_fonts.icon_font_allowlist",
+            "dom.serviceWorkers.enabled", "dom.push.enabled", "dom.webnotifications.enabled",
+            "dom.image-lazy-loading.root-margin.bottom"
+    };
 
     /** Live tabs by default on Android 5+; classic (one loaded page) on older phones. */
     static boolean isLiveTabsMode(android.content.Context context) {
@@ -777,8 +841,28 @@ public class MainActivity extends AppCompatActivity {
     }
 
     static boolean isLiteMode(android.content.Context context) {
-        return context.getSharedPreferences("settingsPrefs", MODE_PRIVATE).getBoolean("liteMode",
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP);
+        return liteLevel(context) > LITE_OFF;
+    }
+
+    /**
+     * 0 = off, 1 = Lite, 2 = More lite (everyday), 3 = Extra lite. Older installs stored an
+     * on/off "liteMode" flag, which maps to Lite / off.
+     */
+    static int liteLevel(android.content.Context context) {
+        SharedPreferences prefs = context.getSharedPreferences("settingsPrefs", MODE_PRIVATE);
+        if (prefs.contains("liteLevel")) {
+            return prefs.getInt("liteLevel", LITE_OFF);
+        }
+        if (prefs.contains("liteMode")) {
+            return prefs.getBoolean("liteMode", false) ? LITE : LITE_OFF;
+        }
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP ? MORE_LITE : LITE_OFF;
+    }
+
+    /** More/Extra lite always block ads and trackers; otherwise the setting decides. */
+    static boolean isAdBlockingOn(android.content.Context context) {
+        return liteLevel(context) >= MORE_LITE || context.getSharedPreferences("settingsPrefs",
+                MODE_PRIVATE).getBoolean("blockAds", false);
     }
 
     private static String userPref(String name, String value) {
@@ -799,8 +883,7 @@ public class MainActivity extends AppCompatActivity {
      * Ads and their scripts are the main cause of scroll lag on many streaming sites.
      */
     private void applyAdBlocker() {
-        final boolean blockAds = getSharedPreferences("settingsPrefs", MODE_PRIVATE)
-                .getBoolean("blockAds", false);
+        final boolean blockAds = isAdBlockingOn(this);
         // Gecko's own block lists (Mozilla / Disconnect): ad, analytics, social, cryptomining
         // and fingerprinting hosts. Works everywhere, including Android 4.4. CONTENT is left
         // out on purpose: it can block embedded video players.
@@ -909,28 +992,34 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** Lite extensions per level, plus the id used before levels existed. */
+    private static final String[] LITE_EXTENSION_IDS = {
+            "lite@geckobrowser", "lite1@geckobrowser", "lite2@geckobrowser", "lite3@geckobrowser"
+    };
+
     private void applyLiteExtension() {
-        org.mozilla.geckoview.WebExtensionController controller =
+        final org.mozilla.geckoview.WebExtensionController controller =
                 sGeckoRuntime.getWebExtensionController();
-        if (isLiteMode(this)) {
-            controller.ensureBuiltIn("resource://android/assets/lite/", LITE_EXTENSION_ID)
-                    .accept(extension -> Log.d("GeckoBrowser", "Lite extension active"),
-                            error -> Log.w("GeckoBrowser", "Lite extension failed", error));
-        } else {
-            controller.list().accept(extensions -> {
-                if (extensions == null) {
-                    return;
-                }
+        final int level = liteLevel(this);
+        final String wanted = level > LITE_OFF ? "lite" + level + "@geckobrowser" : null;
+        controller.list().accept(extensions -> {
+            if (extensions != null) {
                 for (org.mozilla.geckoview.WebExtension extension : extensions) {
-                    if (LITE_EXTENSION_ID.equals(extension.id)) {
+                    if (java.util.Arrays.asList(LITE_EXTENSION_IDS).contains(extension.id)
+                            && !extension.id.equals(wanted)) {
                         controller.uninstall(extension);
                     }
                 }
-            });
-        }
+            }
+            if (wanted != null) {
+                controller.ensureBuiltIn("resource://android/assets/lite" + level + "/", wanted)
+                        .accept(extension -> Log.d("GeckoBrowser", "Lite extension active: " + wanted),
+                                error -> Log.w("GeckoBrowser", "Lite extension failed", error));
+            }
+        });
     }
 
-    private void writeGeckoUserPrefs(String prefs) {
+    private void writeGeckoUserPrefs(String prefs, java.util.Set<String> active) {
         File mozillaDir = new File(getFilesDir(), "mozilla");
         File profilesIni = new File(mozillaDir, "profiles.ini");
         try {
@@ -962,6 +1051,32 @@ public class MainActivity extends AppCompatActivity {
             File userJs = new File(profileDir, "user.js");
             if (!prefs.equals(readTextFile(userJs))) {
                 writeTextFile(userJs, prefs);
+            }
+            // user.js values are copied into prefs.js; drop the lite prefs that are no
+            // longer wanted so Gecko's own defaults apply again.
+            File prefsJs = new File(profileDir, "prefs.js");
+            String current = readTextFile(prefsJs);
+            if (current != null) {
+                StringBuilder kept = new StringBuilder();
+                boolean changed = false;
+                for (String line : current.split("\n", -1)) {
+                    boolean drop = false;
+                    for (String name : MANAGED_PREFS) {
+                        if (!active.contains(name)
+                                && line.startsWith("user_pref(\"" + name + "\",")) {
+                            drop = true;
+                            break;
+                        }
+                    }
+                    if (drop) {
+                        changed = true;
+                    } else {
+                        kept.append(line).append('\n');
+                    }
+                }
+                if (changed) {
+                    writeTextFile(prefsJs, kept.substring(0, Math.max(0, kept.length() - 1)));
+                }
             }
         } catch (Exception e) {
             Log.w("GeckoBrowser", "Unable to write Gecko user prefs", e);

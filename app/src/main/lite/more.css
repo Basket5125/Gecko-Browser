@@ -1,0 +1,19 @@
+/*
+ * "More lite" (on top of lite.css): everyday mode for slow phones.
+ * Removes what makes scrolling stutter without changing how pages are laid out.
+ */
+
+/* Carousels and feeds that snap after every swipe fight with smooth scrolling. */
+* {
+  scroll-snap-type: none !important;
+  scroll-snap-align: none !important;
+}
+
+/* Embedded social posts / share buttons blocked by the tracker lists leave empty
+   frames behind; collapse them instead of showing blank boxes. */
+iframe[src*="facebook.com/plugins"],
+iframe[src*="platform.twitter.com/widgets"],
+iframe[src*="addthis.com"],
+iframe[src*="sharethis.com"] {
+  display: none !important;
+}
