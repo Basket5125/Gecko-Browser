@@ -116,8 +116,12 @@ public class SettingsActivity extends Activity {
 
                 int checkedTheme = ((android.widget.RadioGroup) findViewById(R.id.themeRadioGroup))
                         .getCheckedRadioButtonId();
-                editor.putString("uiTheme", checkedTheme == R.id.themeDark ? UiTheme.DARK
-                        : checkedTheme == R.id.themeOled ? UiTheme.OLED : UiTheme.LIGHT);
+                String newTheme = checkedTheme == R.id.themeDark ? UiTheme.DARK
+                        : checkedTheme == R.id.themeOled ? UiTheme.OLED : UiTheme.LIGHT;
+                // Switching to/from OLED adds/removes a page extension: needs a fresh engine.
+                boolean oledChanged = UiTheme.OLED.equals(newTheme)
+                        != UiTheme.OLED.equals(UiTheme.currentName(SettingsActivity.this));
+                editor.putString("uiTheme", newTheme);
 
                 boolean liveTabs = ((android.widget.RadioGroup) findViewById(R.id.tabModeRadioGroup))
                         .getCheckedRadioButtonId() == R.id.tabModeLive;
@@ -161,7 +165,7 @@ public class SettingsActivity extends Activity {
 
                 // Engine prefs and session settings only apply to a fresh process.
                 restartApp(liteModeChanged || tabModeChanged || privateChanged || blockAdsChanged
-                        || ytLowChanged);
+                        || ytLowChanged || oledChanged);
             }
         });
 

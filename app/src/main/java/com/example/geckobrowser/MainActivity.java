@@ -718,6 +718,7 @@ public class MainActivity extends AppCompatActivity {
             applyLiteExtension();
             applyAdBlocker();
             applyYouTubeThumbnails();
+            applyOledPages();
         }
         sslIndicatorView = findViewById(R.id.sslIndicatorView);
         sslIndicatorView.setVisibility(View.GONE);
@@ -990,6 +991,30 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             Log.w("GeckoBrowser", "Ad blocker package download failed", e);
             return null;
+        }
+    }
+
+    private static final String OLED_ID = "oled@geckobrowser";
+
+    /** OLED theme: turn near-black page backgrounds into pure black. */
+    private void applyOledPages() {
+        final org.mozilla.geckoview.WebExtensionController controller =
+                sGeckoRuntime.getWebExtensionController();
+        if (UiTheme.OLED.equals(UiTheme.currentName(this))) {
+            controller.ensureBuiltIn("resource://android/assets/oled/", OLED_ID)
+                    .accept(extension -> Log.d("GeckoBrowser", "OLED page darkening active"),
+                            error -> Log.w("GeckoBrowser", "OLED page darkening failed", error));
+        } else {
+            controller.list().accept(extensions -> {
+                if (extensions == null) {
+                    return;
+                }
+                for (org.mozilla.geckoview.WebExtension extension : extensions) {
+                    if (OLED_ID.equals(extension.id)) {
+                        controller.uninstall(extension);
+                    }
+                }
+            });
         }
     }
 
