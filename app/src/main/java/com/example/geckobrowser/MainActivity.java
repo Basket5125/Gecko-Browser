@@ -719,14 +719,32 @@ public class MainActivity extends AppCompatActivity {
             applyAdBlocker();
             applyYouTubeThumbnails();
             applyOledPages();
+            applyVideoPlayer();
         }
+        sGeckoRuntime.setAutocompleteStorageDelegate(new PasswordStorage());
+        // Lets pages (and the built-in video player) turn the screen in full screen.
+        sGeckoRuntime.getOrientationController().setDelegate(
+                new org.mozilla.geckoview.OrientationController.OrientationDelegate() {
+                    @Override
+                    public GeckoResult<org.mozilla.geckoview.AllowOrDeny> onOrientationLock(
+                            int orientation) {
+                        setRequestedOrientation(orientation);
+                        return GeckoResult.allow();
+                    }
+
+                    @Override
+                    public void onOrientationUnlock() {
+                        setRequestedOrientation(
+                                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    }
+                });
         sslIndicatorView = findViewById(R.id.sslIndicatorView);
         sslIndicatorView.setVisibility(View.GONE);
         sslIndicatorView.setOnClickListener(view -> new AlertDialog.Builder(this, dialogTheme())
             .setTitle(R.string.connection_security)
             .setMessage(sslStatusMessage == null ? getString(R.string.ssl_unknown)
                 : sslStatusMessage)
-            .setPositiveButton(android.R.string.ok, null)
+            .setPositiveButton(R.string.dialog_ok, null)
             .show());
         openGeckoSession();
     }
@@ -796,8 +814,19 @@ public class MainActivity extends AppCompatActivity {
         for (java.util.Map.Entry<String, String> pref : prefs.entrySet()) {
             userJs.append(userPref(pref.getKey(), pref.getValue()));
         }
+        // Advanced / troubleshooting: extra Gecko prefs from files/extra-prefs.js
+        // (user_pref(...) lines), appended last so they win.
+        String extra = readTextFile(new File(getFilesDir(), "extra-prefs.js"));
+        if (extra != null) {
+            userJs.append(extra.endsWith("\n") ? extra : extra + "\n");
+        }
         writeGeckoUserPrefs(userJs.toString(), prefs.keySet());
-        return new GeckoRuntimeSettings.Builder().build();
+        // Troubleshooting: an empty files/remote-debug (created over adb/root) turns on
+        // Gecko's remote debugger socket.
+        return new GeckoRuntimeSettings.Builder()
+                .remoteDebuggingEnabled(new File(getFilesDir(), "remote-debug").exists())
+                .loginAutofillEnabled(isPasswordSavingOn(this))
+                .build();
     }
 
     static final int LITE_OFF = 0;
@@ -1044,6 +1073,390 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /* ---------------- Password manager ---------------- */
+
+    /** Offer to save / fill in passwords; on unless switched off in settings. */
+    static boolean isPasswordSavingOn(android.content.Context context) {
+        return context.getSharedPreferences("settingsPrefs", MODE_PRIVATE)
+                .getBoolean("savePasswords", true);
+    }
+
+    /** Sites whose "unlock to fill in?" question was declined in this run. */
+    private static final java.util.Set<String> passwordPromptDeclined = new java.util.HashSet<>();
+
+    private static org.mozilla.geckoview.Autocomplete.LoginEntry[] toEntries(
+            java.util.List<PasswordVault.Login> logins) {
+        org.mozilla.geckoview.Autocomplete.LoginEntry[] out =
+                new org.mozilla.geckoview.Autocomplete.LoginEntry[logins.size()];
+        for (int i = 0; i < out.length; i++) {
+            PasswordVault.Login l = logins.get(i);
+            out[i] = new org.mozilla.geckoview.Autocomplete.LoginEntry.Builder()
+                    .guid(l.guid).origin(l.origin).formActionOrigin(l.formActionOrigin)
+                    .httpRealm(l.httpRealm).username(l.username).password(l.password).build();
+        }
+        return out;
+    }
+
+    /** Gecko asks here for saved logins (to fill forms) and hands over logins to save. */
+    private class PasswordStorage implements org.mozilla.geckoview.Autocomplete.StorageDelegate {
+        @Override
+        public GeckoResult<org.mozilla.geckoview.Autocomplete.LoginEntry[]> onLoginFetch(
+                final String domain) {
+            final org.mozilla.geckoview.Autocomplete.LoginEntry[] none =
+                    new org.mozilla.geckoview.Autocomplete.LoginEntry[0];
+            if (!PasswordVault.exists(MainActivity.this)) {
+                return GeckoResult.fromValue(none);
+            }
+            if (PasswordVault.isUnlocked()) {
+                return GeckoResult.fromValue(toEntries(PasswordVault.forDomain(domain)));
+            }
+            if (domain == null || passwordPromptDeclined.contains(domain)
+                    || !PasswordVault.mightHaveLogin(MainActivity.this, domain)) {
+                return GeckoResult.fromValue(none);
+            }
+            // Something is saved for this site: offer to unlock and fill it in.
+            final GeckoResult<org.mozilla.geckoview.Autocomplete.LoginEntry[]> result =
+                    new GeckoResult<>();
+            PasswordUi.ensureUnlocked(MainActivity.this,
+                    getString(R.string.pw_unlock_for_site, domain),
+                    () -> result.complete(toEntries(PasswordVault.forDomain(domain))),
+                    () -> {
+                        passwordPromptDeclined.add(domain);
+                        result.complete(none);
+                    });
+            return result;
+        }
+
+        @Override
+        public GeckoResult<org.mozilla.geckoview.Autocomplete.LoginEntry[]> onLoginFetch() {
+            return GeckoResult.fromValue(toEntries(PasswordVault.all()));
+        }
+
+        @Override
+        public void onLoginSave(org.mozilla.geckoview.Autocomplete.LoginEntry entry) {
+            if (!PasswordVault.isUnlocked()) {
+                return;
+            }
+            PasswordVault.Login login = new PasswordVault.Login();
+            login.guid = entry.guid;
+            login.origin = entry.origin;
+            login.formActionOrigin = entry.formActionOrigin;
+            login.httpRealm = entry.httpRealm;
+            login.username = entry.username == null ? "" : entry.username;
+            login.password = entry.password == null ? "" : entry.password;
+            try {
+                PasswordVault.put(MainActivity.this, login);
+            } catch (Exception e) {
+                Log.w("GeckoBrowser", "Saving a password failed", e);
+                Toast.makeText(MainActivity.this, R.string.pw_error, Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private static String loginHost(String origin) {
+        String host = origin == null ? null : Uri.parse(origin).getHost();
+        return host == null ? (origin == null ? "" : origin) : host;
+    }
+
+    /** "Save password?" after a login form was sent. */
+    private GeckoResult<GeckoSession.PromptDelegate.PromptResponse> askSaveLogin(
+            final GeckoSession.PromptDelegate.AutocompleteRequest<
+                    org.mozilla.geckoview.Autocomplete.LoginSaveOption> request) {
+        final GeckoResult<GeckoSession.PromptDelegate.PromptResponse> result = new GeckoResult<>();
+        if (request.options.length == 0) {
+            result.complete(request.dismiss());
+            return result;
+        }
+        final org.mozilla.geckoview.Autocomplete.LoginSaveOption option = request.options[0];
+        org.mozilla.geckoview.Autocomplete.LoginEntry entry = option.value;
+        boolean update = entry.guid != null && !entry.guid.isEmpty();
+        String user = entry.username == null || entry.username.isEmpty()
+                ? getString(R.string.pw_no_username) : entry.username;
+        final boolean[] answered = {false};
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(update ? R.string.pw_update_title : R.string.pw_save_title)
+                .setMessage(getString(R.string.pw_save_text, user, loginHost(entry.origin)))
+                .setPositiveButton(R.string.pw_save, (d, w) -> {
+                    answered[0] = true;
+                    PasswordUi.ensureUnlocked(this, null,
+                            () -> result.complete(request.confirm(option)),
+                            () -> result.complete(request.dismiss()));
+                })
+                .setNegativeButton(R.string.pw_not_now, null)
+                .setOnDismissListener(d -> {
+                    if (!answered[0]) {
+                        result.complete(request.dismiss());
+                    }
+                })
+                .show();
+        return result;
+    }
+
+    /** Several saved logins for a form: let the user pick one. */
+    private GeckoResult<GeckoSession.PromptDelegate.PromptResponse> askSelectLogin(
+            final GeckoSession.PromptDelegate.AutocompleteRequest<
+                    org.mozilla.geckoview.Autocomplete.LoginSelectOption> request) {
+        final GeckoResult<GeckoSession.PromptDelegate.PromptResponse> result = new GeckoResult<>();
+        if (request.options.length == 0) {
+            result.complete(request.dismiss());
+            return result;
+        }
+        String[] names = new String[request.options.length];
+        for (int i = 0; i < names.length; i++) {
+            String u = request.options[i].value.username;
+            names[i] = u == null || u.isEmpty() ? getString(R.string.pw_no_username) : u;
+        }
+        final boolean[] answered = {false};
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(R.string.pw_select_title)
+                .setItems(names, (d, which) -> {
+                    answered[0] = true;
+                    result.complete(request.confirm(request.options[which]));
+                })
+                .setOnDismissListener(d -> {
+                    if (!answered[0]) {
+                        result.complete(request.dismiss());
+                    }
+                })
+                .show();
+        return result;
+    }
+
+    private static final String PLAYER_ID = "player@geckobrowser";
+
+    /** Built-in video player button; on unless switched off in settings. */
+    static boolean isVideoPlayerOn(android.content.Context context) {
+        return context.getSharedPreferences("settingsPrefs", MODE_PRIVATE)
+                .getBoolean("videoPlayer", true);
+    }
+
+    private void applyVideoPlayer() {
+        final org.mozilla.geckoview.WebExtensionController controller =
+                sGeckoRuntime.getWebExtensionController();
+        if (isVideoPlayerOn(this)) {
+            controller.ensureBuiltIn("resource://android/assets/player/", PLAYER_ID)
+                    .accept(extension -> Log.d("GeckoBrowser", "Video player active"),
+                            error -> Log.w("GeckoBrowser", "Video player failed", error));
+        } else {
+            controller.list().accept(extensions -> {
+                if (extensions == null) {
+                    return;
+                }
+                for (org.mozilla.geckoview.WebExtension extension : extensions) {
+                    if (PLAYER_ID.equals(extension.id)) {
+                        controller.uninstall(extension);
+                    }
+                }
+            });
+        }
+    }
+
+    /* ---------------- Parental control ---------------- */
+
+    private static final java.util.concurrent.ExecutorService parentalExecutor =
+            java.util.concurrent.Executors.newCachedThreadPool();
+    private View blockedOverlay;
+    private GeckoSession blockedSession;
+
+    /** Top-level loads: ask the family filter first when parental control is on. */
+    private GeckoResult<org.mozilla.geckoview.AllowOrDeny> parentalCheck(
+            final GeckoSession session, final String uri) {
+        if (session == blockedSession) {
+            hideBlockedPage();
+        }
+        if (!ParentalControl.isEnabled(this)) {
+            return GeckoResult.allow();
+        }
+        final String host = ParentalControl.hostToCheck(uri);
+        if (host == null || ParentalControl.isAllowedByParent(this, host)) {
+            return GeckoResult.allow();
+        }
+        final GeckoResult<org.mozilla.geckoview.AllowOrDeny> result = new GeckoResult<>();
+        final Handler main = new Handler(Looper.getMainLooper());
+        parentalExecutor.execute(() -> {
+            final boolean blocked = ParentalControl.isBlocked(host);
+            main.post(() -> {
+                if (blocked) {
+                    result.complete(org.mozilla.geckoview.AllowOrDeny.DENY);
+                    showBlockedPage(session, uri, host);
+                } else {
+                    result.complete(org.mozilla.geckoview.AllowOrDeny.ALLOW);
+                }
+            });
+        });
+        return result;
+    }
+
+    private boolean isBlockedPageVisible() {
+        return blockedOverlay != null && blockedOverlay.getParent() != null;
+    }
+
+    private void hideBlockedPage() {
+        if (blockedOverlay != null && blockedOverlay.getParent() != null) {
+            ((android.view.ViewGroup) blockedOverlay.getParent()).removeView(blockedOverlay);
+        }
+        blockedOverlay = null;
+        blockedSession = null;
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    /** Glossy 2013-style button background (normal and pressed). */
+    private android.graphics.drawable.Drawable glossy(int top, int bottom, int border) {
+        android.graphics.drawable.GradientDrawable normal = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {top, bottom});
+        normal.setCornerRadius(dp(6));
+        normal.setStroke(dp(1), border);
+        android.graphics.drawable.GradientDrawable pressed = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {bottom, bottom});
+        pressed.setCornerRadius(dp(6));
+        pressed.setStroke(dp(1), border);
+        android.graphics.drawable.StateListDrawable states =
+                new android.graphics.drawable.StateListDrawable();
+        states.addState(new int[] {android.R.attr.state_pressed}, pressed);
+        states.addState(new int[0], normal);
+        return states;
+    }
+
+    private TextView blockedButton(int text, int top, int bottom, int border, int textColor) {
+        TextView button = new TextView(this);
+        button.setText(text);
+        button.setTextColor(textColor);
+        button.setTextSize(17);
+        button.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(12), dp(13), dp(12), dp(13));
+        button.setClickable(true);
+        button.setBackgroundDrawable(glossy(top, bottom, border));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(10);
+        button.setLayoutParams(lp);
+        return button;
+    }
+
+    /** "This page may not be suitable for children" screen over the page area. */
+    private void showBlockedPage(final GeckoSession session, final String uri, final String host) {
+        if (session != mGeckoSession) {
+            return;
+        }
+        hideBlockedPage();
+        blockedSession = session;
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundDrawable(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0xFF8FD3F4, 0xFF84A9F5}));
+        scroll.setClickable(true); // swallow touches meant for the page underneath
+
+        FrameLayout center = new FrameLayout(this);
+        center.setPadding(dp(18), dp(24), dp(18), dp(24));
+        scroll.addView(center, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(22), dp(26), dp(22), dp(20));
+        android.graphics.drawable.GradientDrawable cardBg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0xFFFFFFFF, 0xFFF3F6F9});
+        cardBg.setCornerRadius(dp(10));
+        cardBg.setStroke(dp(1), 0xFFB0C4DE);
+        card.setBackgroundDrawable(cardBg);
+        int cardWidth = Math.min(getResources().getDisplayMetrics().widthPixels - dp(36), dp(380));
+        center.addView(card, new FrameLayout.LayoutParams(cardWidth,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        // Round glossy "!" badge.
+        TextView badge = new TextView(this);
+        badge.setText("!");
+        badge.setTextColor(Color.WHITE);
+        badge.setTextSize(44);
+        badge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        badge.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable badgeBg = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0xFFFFC46B, 0xFFF57C00});
+        badgeBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        badgeBg.setStroke(dp(3), 0xFFFFFFFF);
+        badge.setBackgroundDrawable(badgeBg);
+        card.addView(badge, new LinearLayout.LayoutParams(dp(84), dp(84)));
+
+        TextView title = new TextView(this);
+        title.setText(R.string.blocked_title);
+        title.setTextColor(0xFF263238);
+        title.setTextSize(21);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(16), 0, dp(6));
+        card.addView(title);
+
+        TextView site = new TextView(this);
+        site.setText(host);
+        site.setTextColor(0xFF1565C0);
+        site.setTextSize(15);
+        site.setGravity(Gravity.CENTER);
+        site.setSingleLine(true);
+        site.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        card.addView(site);
+
+        TextView text = new TextView(this);
+        text.setText(R.string.blocked_text);
+        text.setTextColor(0xFF546E7A);
+        text.setTextSize(15);
+        text.setGravity(Gravity.CENTER);
+        text.setPadding(0, dp(12), 0, dp(10));
+        card.addView(text);
+
+        TextView back = blockedButton(R.string.blocked_back,
+                0xFF6CC3F7, 0xFF1E88E5, 0xFF1565C0, Color.WHITE);
+        back.setOnClickListener(view -> blockedGoBack());
+        card.addView(back);
+
+        TextView pin = blockedButton(R.string.blocked_enter_pin,
+                0xFFFFFFFF, 0xFFE3E8EC, 0xFFB0BEC5, 0xFF37474F);
+        pin.setOnClickListener(view -> ParentalDialogs.askPin(this, () -> {
+            String[] choices = {getString(R.string.allow_now), getString(R.string.allow_today),
+                    getString(R.string.allow_always)};
+            new AlertDialog.Builder(this, dialogTheme())
+                    .setTitle(getString(R.string.allow_title, host))
+                    .setItems(choices, (dialog, which) -> {
+                        ParentalControl.allow(this, host,
+                                which == 0 ? ParentalControl.ALLOW_NOW
+                                        : which == 1 ? ParentalControl.ALLOW_TODAY
+                                        : ParentalControl.ALLOW_ALWAYS);
+                        hideBlockedPage();
+                        session.loadUri(uri);
+                    })
+                    .setNegativeButton(R.string.dialog_cancel, null)
+                    .show();
+        }, null));
+        card.addView(pin);
+
+        RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT);
+        lp.addRule(RelativeLayout.BELOW, R.id.toolbarView);
+        ((RelativeLayout) findViewById(R.id.mainRelativeLayout)).addView(scroll, lp);
+        blockedOverlay = scroll;
+        hideKeyboard(this);
+    }
+
+    /** "Go back": stay on the page that was open, or go home from an empty tab. */
+    private void blockedGoBack() {
+        GeckoSession session = blockedSession;
+        hideBlockedPage();
+        if (session != null && (currentPageUrl == null || currentPageUrl.isEmpty()
+                || currentPageUrl.equals("about:blank"))) {
+            session.loadUri(INITIAL_URL);
+        }
+    }
+
     /** Lite extensions per level, plus the id used before levels existed. */
     private static final String[] LITE_EXTENSION_IDS = {
             "lite@geckobrowser", "lite1@geckobrowser", "lite2@geckobrowser", "lite3@geckobrowser"
@@ -1243,6 +1656,19 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
 
+            @Override
+            public GeckoResult<org.mozilla.geckoview.AllowOrDeny> onLoadRequest(
+                    GeckoSession session, LoadRequest request) {
+                return parentalCheck(session, request.uri);
+            }
+
+            /** A page instead of a blank screen when there is no connection etc. */
+            @Override
+            public GeckoResult<String> onLoadError(GeckoSession session, String uri,
+                    org.mozilla.geckoview.WebRequestError error) {
+                return GeckoResult.fromValue(ErrorPages.build(MainActivity.this, uri, error));
+            }
+
             /** target="_blank" links and window.open(): without this nothing happens. */
             @Override
             public GeckoResult<GeckoSession> onNewSession(GeckoSession session, String uri) {
@@ -1293,8 +1719,36 @@ public class MainActivity extends AppCompatActivity {
                     ChoicePrompt prompt) {
                 return showChoicePrompt(prompt);
             }
+
+            @Override
+            public GeckoResult<PromptResponse> onLoginSave(GeckoSession session,
+                    AutocompleteRequest<org.mozilla.geckoview.Autocomplete.LoginSaveOption> request) {
+                return askSaveLogin(request);
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onLoginSelect(GeckoSession session,
+                    AutocompleteRequest<org.mozilla.geckoview.Autocomplete.LoginSelectOption> request) {
+                return askSelectLogin(request);
+            }
         });
         target.setMediaSessionDelegate(new MediaSession.Delegate() {
+            /** Landscape videos in full screen turn the screen sideways. */
+            @Override
+            public void onFullscreen(GeckoSession session, MediaSession mediaSession,
+                    boolean enabled, MediaSession.ElementMetadata meta) {
+                if (session != mGeckoSession) {
+                    return;
+                }
+                if (enabled && meta != null && meta.width > meta.height) {
+                    setRequestedOrientation(
+                            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                } else if (!enabled) {
+                    setRequestedOrientation(
+                            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                }
+            }
+
             @Override
             public void onActivated(GeckoSession session, MediaSession mediaSession) {
                 geckoMediaSession = mediaSession;
@@ -1492,6 +1946,7 @@ public class MainActivity extends AppCompatActivity {
             tabSessions.set(index, target);
         }
         if (target != mGeckoSession) {
+            hideBlockedPage();
             if (browserFullScreen && mGeckoSession != null) {
                 mGeckoSession.exitFullScreen();
                 setBrowserFullScreen(false);
@@ -1725,8 +2180,8 @@ public class MainActivity extends AppCompatActivity {
             builder.setTitle(title);
         }
         if (multiple) {
-            builder.setNegativeButton(android.R.string.cancel, null);
-            builder.setPositiveButton(android.R.string.ok, (d, which) -> {
+            builder.setNegativeButton(R.string.dialog_cancel, null);
+            builder.setPositiveButton(R.string.dialog_ok, (d, which) -> {
                 ArrayList<String> ids = new ArrayList<>();
                 android.util.SparseBooleanArray checked = listView.getCheckedItemPositions();
                 for (int i = 0; i < choices.size(); i++) {
@@ -2046,6 +2501,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int MENU_NEW_TAB = 10;
     private static final int MENU_HISTORY = 11;
     private static final int MENU_SHARE = 12;
+    private static final int MENU_PASSWORDS = 13;
     private static final int MENU_COLUMNS = 4;
     /** id, icon, label for the bottom menu grid. */
     private static final int[][] BOTTOM_MENU_ITEMS = {
@@ -2054,6 +2510,7 @@ public class MainActivity extends AppCompatActivity {
             {MENU_SHOW_FAVORITES, R.drawable.ic_menu_bookmarks, R.string.menu_bookmarks},
             {MENU_HISTORY, R.drawable.ic_menu_history, R.string.menu_history},
             {MENU_DOWNLOADS, R.drawable.ic_menu_downloads, R.string.menu_downloads},
+            {MENU_PASSWORDS, R.drawable.ic_menu_passwords, R.string.menu_passwords},
             {MENU_SHARE, R.drawable.ic_menu_share, R.string.menu_share},
             {MENU_DESKTOP_MODE, R.drawable.ic_menu_desktop, R.string.menu_desktop},
             {MENU_CLEAR_SITE_DATA, R.drawable.ic_menu_clear_data, R.string.menu_clear_data},
@@ -2225,6 +2682,9 @@ public class MainActivity extends AppCompatActivity {
             case MENU_DOWNLOADS:
                 showDownloads();
                 break;
+            case MENU_PASSWORDS:
+                PasswordUi.showManager(this, dialogTheme());
+                break;
             case MENU_SHARE:
                 shareCurrentPage();
                 break;
@@ -2273,7 +2733,7 @@ public class MainActivity extends AppCompatActivity {
             new AlertDialog.Builder(this, dialogTheme())
                     .setTitle(R.string.menu_history)
                     .setMessage(R.string.history_empty)
-                    .setPositiveButton(android.R.string.ok, null)
+                    .setPositiveButton(R.string.dialog_ok, null)
                     .show();
             return;
         }
@@ -2336,11 +2796,11 @@ public class MainActivity extends AppCompatActivity {
         final AlertDialog dialog = new AlertDialog.Builder(this, dialogTheme())
                 .setTitle(R.string.menu_history)
                 .setView(list)
-                .setNegativeButton(android.R.string.cancel, null)
+                .setNegativeButton(R.string.dialog_cancel, null)
                 .setNeutralButton(R.string.clear_history, (d, which) ->
                         new AlertDialog.Builder(this, dialogTheme())
                                 .setMessage(R.string.clear_history_confirmation)
-                                .setNegativeButton(android.R.string.cancel, null)
+                                .setNegativeButton(R.string.dialog_cancel, null)
                                 .setPositiveButton(R.string.clear, (d2, w2) ->
                                         HistoryStore.get(this).clear())
                                 .show())
@@ -2353,7 +2813,7 @@ public class MainActivity extends AppCompatActivity {
             final HistoryStore.Entry entry = (HistoryStore.Entry) rows.get(position);
             new AlertDialog.Builder(this, dialogTheme())
                     .setMessage(entry.url)
-                    .setNegativeButton(android.R.string.cancel, null)
+                    .setNegativeButton(R.string.dialog_cancel, null)
                     .setPositiveButton(R.string.remove_history_entry, (d, which) -> {
                         HistoryStore.get(this).delete(entry.id);
                         dialog.dismiss();
@@ -2464,7 +2924,7 @@ public class MainActivity extends AppCompatActivity {
             new AlertDialog.Builder(this, dialogTheme())
                     .setTitle(R.string.show_favorites)
                     .setMessage(R.string.favorites_empty)
-                    .setPositiveButton(android.R.string.ok, null)
+                    .setPositiveButton(R.string.dialog_ok, null)
                     .show();
             return;
         }
@@ -2484,7 +2944,7 @@ public class MainActivity extends AppCompatActivity {
         AlertDialog dialog = new AlertDialog.Builder(this, dialogTheme())
                 .setTitle(R.string.show_favorites)
                 .setView(favoritesList)
-                .setNegativeButton(android.R.string.cancel, null)
+                .setNegativeButton(R.string.dialog_cancel, null)
                 .create();
         favoritesList.setOnItemClickListener((parent, view, position, id) -> {
             JSONObject favorite = favorites.optJSONObject(position);
@@ -2501,7 +2961,7 @@ public class MainActivity extends AppCompatActivity {
             new AlertDialog.Builder(this, dialogTheme())
                     .setMessage(getString(R.string.remove_favorite_confirmation,
                             favorite.optString("title", favorite.optString("url"))))
-                    .setNegativeButton(android.R.string.cancel, null)
+                    .setNegativeButton(R.string.dialog_cancel, null)
                     .setPositiveButton(R.string.remove_favorite,
                             (removeDialog, which) -> {
                                 removeFavorite(favorite.optString("url"));
@@ -2857,7 +3317,7 @@ public class MainActivity extends AppCompatActivity {
         downloadsDialog = new AlertDialog.Builder(this, dialogTheme())
                 .setTitle(R.string.downloads)
                 .setView(scrollView)
-                .setNegativeButton(android.R.string.cancel, null)
+                .setNegativeButton(R.string.dialog_cancel, null)
                 .create();
         downloadsDialog.setOnShowListener(dialog -> {
             downloadsDialogVisible = true;
@@ -3022,7 +3482,7 @@ public class MainActivity extends AppCompatActivity {
         row.setOnLongClickListener(view -> {
             new AlertDialog.Builder(this, dialogTheme())
                     .setMessage(getString(R.string.remove_download_confirmation, title))
-                    .setNegativeButton(android.R.string.cancel, null)
+                    .setNegativeButton(R.string.dialog_cancel, null)
                     .setPositiveButton(R.string.remove_download, (dialog, which) -> {
                         if (id >= 0) {
                             manager.remove(id);
@@ -3175,7 +3635,7 @@ public class MainActivity extends AppCompatActivity {
         new AlertDialog.Builder(this, dialogTheme())
                 .setTitle(R.string.clear_site_data)
                 .setMessage(R.string.clear_site_data_confirmation)
-                .setNegativeButton(android.R.string.cancel, null)
+                .setNegativeButton(R.string.dialog_cancel, null)
                 .setPositiveButton(R.string.clear, (dialog, which) -> clearSiteData())
                 .show();
     }
@@ -3264,7 +3724,9 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
-        if (isBottomMenuVisible()) {
+        if (isBlockedPageVisible()) {
+            blockedGoBack();
+        } else if (isBottomMenuVisible()) {
             hideBottomMenu();
         } else if (isTabSwitcherVisible()) {
             hideTabSwitcher();
@@ -3298,6 +3760,7 @@ public class MainActivity extends AppCompatActivity {
         } else {
             removeRelativeLayoutRule(layoutParams, RelativeLayout.ALIGN_PARENT_TOP);
             layoutParams.addRule(RelativeLayout.BELOW, R.id.toolbarView);
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
             root.setBackgroundColor(ui.pageBackground);
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             decorView.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
@@ -3392,7 +3855,7 @@ public class MainActivity extends AppCompatActivity {
         actionButton.setImageDrawable(androidx.appcompat.content.res.AppCompatResources
                 .getDrawable(this, expanded ? R.drawable.ic_nav_clear : R.drawable.ic_nav_reload));
         actionButton.setContentDescription(getString(expanded
-                ? android.R.string.cancel : R.string.reload_page));
+                ? R.string.dialog_cancel : R.string.reload_page));
         if (expanded) {
             urlEditText.setText(currentPageUrl == null || "about:blank".equals(currentPageUrl)
                     ? "" : currentPageUrl);

@@ -22,8 +22,8 @@ android {
         applicationId "com.example.geckobrowser"
         minSdkVersion 16
         targetSdkVersion 33
-        versionCode 1060
-        versionName "0.6.0-gecko118.0.20231009140911"
+        versionCode 1070
+        versionName "0.7.0-gecko118.0.20231009140911"
 
 //        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -97,9 +97,11 @@ task generateLiteExtensions {
         liteCss.each { level, cssFiles ->
             def dir = new File(liteOut, "lite${level}")
             dir.mkdirs()
-            def files = cssFiles + (level >= 2 ? ["lazy.js", "lite.js"] : [])
+            def files = cssFiles + ["video.js"] + (level >= 2 ? ["lazy.js", "lite.js"] : [])
             files.each { name -> new File(dir, name).text = new File(liteSrc, name).text }
             def scripts = [[matches: ["<all_urls>"], css: cssFiles,
+                            run_at: "document_start", all_frames: true],
+                           [matches: ["<all_urls>"], js: ["video.js"],
                             run_at: "document_start", all_frames: true]]
             if (level >= 2) {
                 scripts << [matches: ["<all_urls>"], js: ["lazy.js"],
@@ -110,7 +112,7 @@ task generateLiteExtensions {
             def manifest = [
                 manifest_version: 2,
                 name: "GeckoBrowser Lite ${level}",
-                version: "2.0",
+                version: "2.2",
                 description: "Removes expensive visual effects and unneeded downloads for slow devices.",
                 browser_specific_settings: [gecko: [id: "lite${level}@geckobrowser"]],
                 content_scripts: scripts
@@ -123,3 +125,64 @@ task generateLiteExtensions {
 
 android.sourceSets.main.assets.srcDirs += liteOut
 preBuild.dependsOn generateLiteExtensions
+
+// Android 4.3 and older have only 64 pthread keys per process, fewer than GeckoView 118
+// needs. Add libs.so (src/main/tlsshim/tlsshim.c, more keys) to libxul's DT_NEEDED list
+// just before libc.so, so libxul's pthread_key_* calls go there first. There is no spare
+// room in .dynstr for a new name, so the entry reuses the "libs.so" tail of
+// "liblgpllibs.so"; .dynamic has unused DT_NULL slots for the extra entry.
+def patchLibxulNeeded(File so) {
+    def b = java.nio.ByteBuffer.wrap(so.bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    if (b.getInt(0) != 0x464c457f || b.get(4) != 1 || b.getShort(18) != 40) {
+        throw new GradleException("${so}: not a 32-bit ARM ELF")
+    }
+    int phoff = b.getInt(28), phentsize = b.getShort(42) & 0xffff, phnum = b.getShort(44) & 0xffff
+    def loads = []
+    int dynOff = -1, dynSize = 0
+    for (int i = 0; i < phnum; i++) {
+        int p = phoff + i * phentsize
+        int type = b.getInt(p)
+        if (type == 1) loads << [off: b.getInt(p + 4), vaddr: b.getInt(p + 8), size: b.getInt(p + 16)]
+        if (type == 2) { dynOff = b.getInt(p + 4); dynSize = b.getInt(p + 16) }
+    }
+    def fileOffset = { int vaddr ->
+        def seg = loads.find { vaddr >= it.vaddr && vaddr < it.vaddr + it.size }
+        if (seg == null) throw new GradleException("${so}: address ${vaddr} not in a segment")
+        vaddr - seg.vaddr + seg.off
+    }
+    int count = dynSize.intdiv(8)
+    def tags = (0..<count).collect { b.getInt(dynOff + it * 8) }
+    def vals = (0..<count).collect { b.getInt(dynOff + it * 8 + 4) }
+    int strtab = fileOffset(vals[tags.indexOf(5)])
+    def str = { int off ->
+        int end = strtab + off
+        while (b.get(end) != 0) end++
+        new String(so.bytes, strtab + off, end - strtab - off, "US-ASCII")
+    }
+    def needed = (0..<count).findAll { tags[it] == 1 }
+    def names = needed.collect { str(vals[it]) }
+    if (names.contains("libs.so")) return // already patched
+    int libc = needed[names.indexOf("libc.so")]
+    int lgpl = vals[needed[names.indexOf("liblgpllibs.so")]]
+    int firstNull = tags.indexOf(0)
+    if (libc < 0 || lgpl < 0 || firstNull < 0 || firstNull + 1 >= count) {
+        throw new GradleException("${so}: unexpected dynamic section, cannot add libs.so")
+    }
+    // Move libc.so and everything after it down one slot, then put libs.so in front.
+    for (int i = firstNull; i > libc; i--) {
+        b.putInt(dynOff + i * 8, tags[i - 1])
+        b.putInt(dynOff + i * 8 + 4, vals[i - 1])
+    }
+    b.putInt(dynOff + libc * 8, 1)
+    b.putInt(dynOff + libc * 8 + 4, lgpl + "liblgpl".length())
+    so.bytes = b.array()
+    logger.lifecycle("Patched ${so}: added DT_NEEDED libs.so before libc.so")
+}
+
+tasks.matching { it.name ==~ /merge\w*NativeLibs/ }.configureEach { task ->
+    task.doLast {
+        task.outputs.files.asFileTree.matching { include '**/armeabi-v7a/libxul.so' }.each {
+            patchLibxulNeeded(it)
+        }
+    }
+}

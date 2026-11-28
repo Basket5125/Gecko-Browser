@@ -1,0 +1,20 @@
+{
+  "manifest_version": 2,
+  "name": "GeckoBrowser video player",
+  "version": "1.1",
+  "description": "Offers a simple full-screen player for videos playing on a page.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "player@geckobrowser"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["player.js"],
+      "css": ["player.css"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

@@ -1,0 +1,292 @@
+/* Built-in video player (player.js). Everything is scoped to #gb-player / #gb-player-button
+   and marked !important so page styles and the lite-mode rules (which use the plain *
+   selector) cannot change it.
+
+   Built for software WebRender (old phones): anything drawn on top of a playing video
+   makes the engine re-composite the whole picture for every video frame (measured on a
+   Galaxy S4: 60 -> 2-5 page frames per second). So:
+   - hidden controls are display:none, never just transparent;
+   - no transitions, gradients, shadows or translucency;
+   - the controls sit in solid bars at the top and bottom, which in portrait are the black
+     bands above and below the video, so they do not cover it at all. */
+
+#gb-player-button {
+  all: initial !important;
+  box-sizing: border-box !important;
+  position: fixed !important;
+  right: 14px !important;
+  bottom: 18px !important;
+  z-index: 2147483647 !important;
+  display: none !important;
+  align-items: center !important;
+  height: 40px !important;
+  padding: 0 16px 0 12px !important;
+  border-radius: 20px !important;
+  background: #1c1c1e !important;
+  border: 1px solid #48484a !important;
+  color: #fff !important;
+  font: 600 15px/38px Roboto, "Helvetica Neue", Arial, sans-serif !important;
+  cursor: pointer !important;
+  -moz-user-select: none !important;
+  user-select: none !important;
+}
+#gb-player-button.gb-show {
+  display: flex !important;
+}
+#gb-player-button svg {
+  width: 22px !important;
+  height: 22px !important;
+  margin-right: 8px !important;
+  fill: #fff !important;
+}
+#gb-player-button span {
+  all: initial !important;
+  color: #fff !important;
+  font: inherit !important;
+}
+
+#gb-player {
+  all: initial !important;
+  position: fixed !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  z-index: 2147483647 !important;
+  background: #000 !important;
+  overflow: hidden !important;
+  display: block !important;
+  color: #fff !important;
+  font: 14px/1.2 Roboto, "Helvetica Neue", Arial, sans-serif !important;
+  -moz-user-select: none !important;
+  user-select: none !important;
+  touch-action: none !important;
+}
+#gb-player * {
+  box-sizing: border-box !important;
+  -moz-user-select: none !important;
+  user-select: none !important;
+  transition: none !important;
+  animation: none !important;
+}
+#gb-player .gb-stage,
+#gb-player .gb-tap {
+  position: absolute !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+/* Controls: not rendered at all unless shown. */
+#gb-player .gb-ui {
+  display: none !important;
+}
+#gb-player.gb-ui-on .gb-ui {
+  display: block !important;
+}
+
+#gb-player .gb-btn {
+  all: initial !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: none !important;
+  color: #fff !important;
+  cursor: pointer !important;
+  -moz-user-select: none !important;
+}
+#gb-player .gb-btn svg {
+  fill: #fff !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+#gb-player .gb-btn svg text {
+  font: 700 6.5px sans-serif !important;
+  fill: #fff !important;
+}
+
+#gb-player .gb-top,
+#gb-player .gb-bottom {
+  position: absolute !important;
+  left: 0 !important;
+  right: 0 !important;
+  background: #000 !important;
+  display: flex !important;
+  align-items: center !important;
+}
+#gb-player .gb-top {
+  top: 0 !important;
+  height: 56px !important;
+  padding: 0 8px !important;
+}
+#gb-player .gb-bottom {
+  bottom: 0 !important;
+  height: 112px !important;
+  padding: 4px 14px 8px !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+}
+#gb-player .gb-close {
+  width: 48px !important;
+  height: 48px !important;
+  padding: 12px !important;
+}
+#gb-player .gb-title {
+  flex: 1 !important;
+  margin: 0 8px !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  text-overflow: ellipsis !important;
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  color: #fff !important;
+}
+#gb-player .gb-speed {
+  min-width: 56px !important;
+  height: 36px !important;
+  padding: 0 10px !important;
+  border: 1px solid #636366 !important;
+  border-radius: 6px !important;
+  font: 700 15px sans-serif !important;
+}
+
+/* Seek row: time | bar | remaining. */
+#gb-player .gb-seek {
+  display: flex !important;
+  align-items: center !important;
+  height: 40px !important;
+}
+#gb-player .gb-time {
+  flex: none !important;
+  min-width: 56px !important;
+  font: 600 13px sans-serif !important;
+  font-variant-numeric: tabular-nums !important;
+  color: #fff !important;
+  text-align: left !important;
+}
+#gb-player .gb-rest {
+  text-align: right !important;
+}
+#gb-player .gb-track {
+  position: relative !important;
+  flex: 1 !important;
+  height: 4px !important;
+  margin: 0 12px !important;
+  background: #48484a !important;
+}
+#gb-player .gb-buffered,
+#gb-player .gb-fill {
+  position: absolute !important;
+  left: 0 !important;
+  top: 0 !important;
+  height: 100% !important;
+}
+#gb-player .gb-buffered {
+  background: #8e8e93 !important;
+}
+#gb-player .gb-fill {
+  background: #fff !important;
+}
+#gb-player .gb-thumb {
+  position: absolute !important;
+  top: 50% !important;
+  width: 14px !important;
+  height: 14px !important;
+  margin: -7px 0 0 -7px !important;
+  border-radius: 7px !important;
+  background: #fff !important;
+}
+#gb-player.gb-dragging .gb-thumb {
+  width: 22px !important;
+  height: 22px !important;
+  margin: -11px 0 0 -11px !important;
+  border-radius: 11px !important;
+}
+
+/* Transport row: -10 | play/pause | +10. */
+#gb-player .gb-transport {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: 60px !important;
+}
+#gb-player .gb-skip {
+  width: 52px !important;
+  height: 52px !important;
+  padding: 6px !important;
+  margin: 0 28px !important;
+}
+#gb-player .gb-play {
+  width: 60px !important;
+  height: 60px !important;
+  padding: 8px !important;
+}
+#gb-player .gb-i-play {
+  display: none !important;
+}
+#gb-player.gb-paused .gb-i-play {
+  display: block !important;
+}
+#gb-player.gb-paused .gb-i-pause {
+  display: none !important;
+}
+#gb-player.gb-live .gb-track,
+#gb-player.gb-live .gb-skip,
+#gb-player.gb-live .gb-rest {
+  visibility: hidden !important;
+}
+
+/* Double-tap seek feedback: a small solid label, gone after 0.7 s. */
+#gb-player .gb-bubble {
+  position: absolute !important;
+  top: 50% !important;
+  width: 92px !important;
+  height: 40px !important;
+  margin-top: -20px !important;
+  background: #000 !important;
+  color: #fff !important;
+  font: 700 17px/40px sans-serif !important;
+  text-align: center !important;
+  display: none !important;
+  pointer-events: none !important;
+}
+#gb-player .gb-left {
+  left: 8% !important;
+}
+#gb-player .gb-right {
+  right: 8% !important;
+}
+#gb-player .gb-bubble.gb-on {
+  display: block !important;
+}
+
+/* Hold for 2x / buffering: small solid labels at the top centre. */
+#gb-player .gb-rate,
+#gb-player .gb-spin {
+  position: absolute !important;
+  top: 12px !important;
+  left: 50% !important;
+  width: 92px !important;
+  margin-left: -46px !important;
+  padding: 6px 0 !important;
+  background: #000 !important;
+  font: 700 14px sans-serif !important;
+  text-align: center !important;
+  color: #fff !important;
+  display: none !important;
+  pointer-events: none !important;
+}
+#gb-player.gb-fast .gb-rate {
+  display: block !important;
+}
+#gb-player.gb-loading .gb-spin {
+  display: block !important;
+}
+#gb-player.gb-ui-on .gb-rate,
+#gb-player.gb-ui-on .gb-spin {
+  top: 64px !important;
+}

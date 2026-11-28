@@ -140,6 +140,14 @@ public class SettingsActivity extends Activity {
                 boolean ytLowChanged = ytLow != getSharedPreferences("settingsPrefs",
                         MODE_PRIVATE).getBoolean("ytLowThumbs", false);
                 editor.putBoolean("ytLowThumbs", ytLow);
+                boolean videoPlayer = ((Switch) findViewById(R.id.videoPlayerToggle)).isChecked();
+                boolean videoPlayerChanged = videoPlayer != MainActivity.isVideoPlayerOn(
+                        SettingsActivity.this);
+                editor.putBoolean("videoPlayer", videoPlayer);
+                boolean savePasswords = ((Switch) findViewById(R.id.savePasswordsToggle)).isChecked();
+                boolean savePasswordsChanged = savePasswords != MainActivity.isPasswordSavingOn(
+                        SettingsActivity.this);
+                editor.putBoolean("savePasswords", savePasswords);
 
                 int checkedLite = ((android.widget.RadioGroup) findViewById(R.id.liteLevelGroup))
                         .getCheckedRadioButtonId();
@@ -165,7 +173,8 @@ public class SettingsActivity extends Activity {
 
                 // Engine prefs and session settings only apply to a fresh process.
                 restartApp(liteModeChanged || tabModeChanged || privateChanged || blockAdsChanged
-                        || ytLowChanged || oledChanged);
+                        || ytLowChanged || oledChanged || videoPlayerChanged
+                        || savePasswordsChanged);
             }
         });
 
@@ -211,6 +220,11 @@ public class SettingsActivity extends Activity {
                 prefs.getBoolean("blockAds", false));
         ((Switch) findViewById(R.id.ytLowThumbsToggle)).setChecked(
                 prefs.getBoolean("ytLowThumbs", false));
+        ((Switch) findViewById(R.id.videoPlayerToggle)).setChecked(
+                MainActivity.isVideoPlayerOn(this));
+        ((Switch) findViewById(R.id.savePasswordsToggle)).setChecked(
+                MainActivity.isPasswordSavingOn(this));
+        setUpParentalToggle();
 
         String themeName = UiTheme.currentName(this);
         ((android.widget.RadioGroup) findViewById(R.id.themeRadioGroup)).check(
@@ -226,6 +240,29 @@ public class SettingsActivity extends Activity {
 
         e = findViewById(R.id.homepageEditText);
         e.setText(prefs.getString("homepage", "https://start.duckduckgo.com"));
+    }
+
+    /**
+     * Parental control applies at once (it is not part of "Save"): turning it on asks for a
+     * new PIN, turning it off asks for the current one.
+     */
+    private void setUpParentalToggle() {
+        final Switch toggle = findViewById(R.id.parentalToggle);
+        toggle.setChecked(ParentalControl.isEnabled(this));
+        toggle.setOnCheckedChangeListener((button, checked) -> {
+            if (checked == ParentalControl.isEnabled(this)) {
+                return; // our own revert below
+            }
+            if (checked) {
+                ParentalDialogs.askNewPin(this, () -> { }, () -> toggle.setChecked(false));
+            } else {
+                ParentalDialogs.askPin(this, () -> {
+                    ParentalControl.disable(this);
+                    android.widget.Toast.makeText(this, R.string.parental_disabled,
+                            android.widget.Toast.LENGTH_SHORT).show();
+                }, () -> toggle.setChecked(true));
+            }
+        });
     }
 
     private void restartApp(boolean restartProcess) {
