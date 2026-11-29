@@ -96,9 +96,12 @@ public class MainActivity extends AppCompatActivity {
     private static final int FULLSCREEN_UI_FLAGS = View.SYSTEM_UI_FLAG_FULLSCREEN
             | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
             | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+    /** Optional boolean intent extra to launch the browser directly in full-screen mode. */
+    public static final String EXTRA_FULLSCREEN = "com.example.geckobrowser.EXTRA_FULLSCREEN";
     public String SEARCH_URI_BASE = "https://duckduckgo.com/?q=";
     public String INITIAL_URL = "https://start.duckduckgo.com";
     boolean autoHideBar;
+    boolean fullScreenMode;
     boolean hideWhiteSplash;
     boolean searchSuggestions;
     boolean homepageForNewTabs = true;
@@ -145,6 +148,8 @@ public class MainActivity extends AppCompatActivity {
     private String currentPageTitle;
     private int activeTab = 0;
     private boolean browserFullScreen;
+    private boolean pageFullScreen;
+    private boolean intentFullScreen;
     private boolean canGoBack;
     private MediaSessionCompat androidMediaSession;
     private MediaSession geckoMediaSession;
@@ -238,6 +243,10 @@ public class MainActivity extends AppCompatActivity {
                 : GeckoRuntimeSettings.COLOR_SCHEME_LIGHT);
 
         Intent mIntent = getIntent();
+        applyFullScreenFromIntent(mIntent);
+        if (isAlwaysFullScreen()) {
+            setBrowserFullScreen(true);
+        }
         if (Intent.ACTION_VIEW.equals(mIntent.getAction()) && mIntent.getData() != null) {
             commitURL(mIntent.getData().toString());
         } else {
@@ -250,6 +259,10 @@ public class MainActivity extends AppCompatActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        applyFullScreenFromIntent(intent);
+        if (browserFullScreen != (pageFullScreen || isAlwaysFullScreen())) {
+            setBrowserFullScreen(pageFullScreen || isAlwaysFullScreen());
+        }
         if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null
                 && mGeckoSession != null) {
             captureCurrentTabPreview();
@@ -696,6 +709,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         autoHideBar = prefs.getBoolean("autoHideBar", false);
+        fullScreenMode = prefs.getBoolean("fullScreenMode", false);
         liveTabs = isLiveTabsMode(this);
         hideWhiteSplash = prefs.getBoolean("hideWhiteSplash", false);
         searchSuggestions = prefs.getBoolean("searchSuggestions", true);
@@ -1608,7 +1622,8 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onFullScreen(GeckoSession session, boolean fullScreen) {
                 if (session == mGeckoSession) {
-                    setBrowserFullScreen(fullScreen);
+                    pageFullScreen = fullScreen;
+                    setBrowserFullScreen(pageFullScreen || isAlwaysFullScreen());
                 }
             }
 
@@ -1947,9 +1962,12 @@ public class MainActivity extends AppCompatActivity {
         }
         if (target != mGeckoSession) {
             hideBlockedPage();
-            if (browserFullScreen && mGeckoSession != null) {
+            if (pageFullScreen && mGeckoSession != null) {
                 mGeckoSession.exitFullScreen();
-                setBrowserFullScreen(false);
+                pageFullScreen = false;
+            }
+            if (browserFullScreen != isAlwaysFullScreen()) {
+                setBrowserFullScreen(isAlwaysFullScreen());
             }
             mGeckoView.releaseSession();
             mGeckoSession = target;
@@ -3730,7 +3748,7 @@ public class MainActivity extends AppCompatActivity {
             hideBottomMenu();
         } else if (isTabSwitcherVisible()) {
             hideTabSwitcher();
-        } else if (browserFullScreen && mGeckoSession != null) {
+        } else if (pageFullScreen && mGeckoSession != null) {
             mGeckoSession.exitFullScreen();
         } else if (canGoBack && mGeckoSession != null) {
             mGeckoSession.goBack();
@@ -3783,8 +3801,26 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean isAlwaysFullScreen() {
+        return fullScreenMode || intentFullScreen;
+    }
+
+    private void applyFullScreenFromIntent(Intent intent) {
+        if (intent != null && intent.hasExtra(EXTRA_FULLSCREEN)) {
+            intentFullScreen = intent.getBooleanExtra(EXTRA_FULLSCREEN, false);
+        }
+    }
+
     private void hideSystemBars() {
         getWindow().getDecorView().setSystemUiVisibility(FULLSCREEN_UI_FLAGS);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (browserFullScreen) {
+            hideSystemBars();
+        }
     }
 
     @Override
@@ -4247,7 +4283,9 @@ public class MainActivity extends AppCompatActivity {
     private void applyPageProgress(int progress) {
         mProgressView.setProgress(progress);
         if (progress > 0 && progress < 100) {
-            mProgressView.setVisibility(View.VISIBLE);
+            if (!browserFullScreen && !toolbarAutoHidden) {
+                mProgressView.setVisibility(View.VISIBLE);
+            }
             if (hideWhiteSplash) {
                 mGeckoView.setVisibility(View.INVISIBLE);
             }
