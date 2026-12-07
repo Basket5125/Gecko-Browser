@@ -1,7 +1,7 @@
 # Gecko-Browser
 
 A lightweight Android web browser built on Mozilla's [GeckoView](https://mozilla.github.io/geckoview/),
-made to run well on old phones (Android 4.1+, tested on a Galaxy S4 with Android 4.4) and to stay
+made to run well on old phones (Android 4.0+, tested on a Galaxy S4 with Android 4.4) and to stay
 usable on newer ones.
 
 Fork of [ethanc8/Gecko-Browser](https://github.com/ethanc8/Gecko-Browser).
@@ -29,7 +29,7 @@ Get the APK from [Releases](https://github.com/Basket5125/Gecko-Browser/releases
 
 | APK | For |
 |---|---|
-| `armeabi-v7a` | most older 32-bit phones (e.g. Galaxy S4) |
+| `armeabi-v7a` | most older 32-bit phones (e.g. Galaxy S4; NEON is required) |
 | `arm64-v8a` | most phones from 2016 on |
 | `x86` / `x86_64` | emulators, x86 tablets |
 | `universal` | any device (large) |
@@ -74,7 +74,7 @@ Minimum Android version by GeckoView release:
 
 | GeckoView | Minimum Android | `minSdkVersion` |
 |---|---|---|
-| up to 118 | 4.1 | 16 |
+| up to 118 | 4.0 | 14 |
 | 119 – … | 5.0 | 21 |
 | current (160+) | 8.0 | 26 |
 
@@ -84,3 +84,5 @@ may also need a newer `compileSdkVersion` and Android Gradle Plugin.
 ## License
 
 [GPL-3.0](LICENSE). GeckoView is licensed under the [MPL-2.0](https://www.mozilla.org/MPL/2.0/).
+
+IcsCompat (src/main/java/../icscompat & buildSrc/src/main/java/IcsCompatAsmFactory.java) is licensed under the MIT license.
