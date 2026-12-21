@@ -364,10 +364,29 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private static void startWithEndAction(android.view.ViewPropertyAnimator animator, Runnable endAction) {
+        animator.setListener(new android.animation.AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(android.animation.Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                animator.setListener(null);
+                if (!cancelled && endAction != null) {
+                    endAction.run();
+                }
+            }
+        }).start();
+    }
+
     private void hideTabSwitcher() {
         if (isTabSwitcherVisible()) {
-            tabSwitcher.animate().alpha(0f).setDuration(120)
-                    .withEndAction(() -> tabSwitcher.setVisibility(View.GONE)).start();
+            startWithEndAction(tabSwitcher.animate().alpha(0f).setDuration(120),
+                    () -> tabSwitcher.setVisibility(View.GONE));
         }
     }
 
@@ -492,8 +511,9 @@ public class MainActivity extends AppCompatActivity {
             }
             hideTabSwitcher();
         });
-        close.setOnClickListener(view -> card.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f)
-                .setDuration(140).withEndAction(() -> closeTab(index)).start());
+        close.setOnClickListener(view -> startWithEndAction(
+                card.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(140),
+                () -> closeTab(index)));
         return card;
     }
 
@@ -2628,8 +2648,9 @@ public class MainActivity extends AppCompatActivity {
         if (!isBottomMenuVisible()) {
             return;
         }
-        bottomMenuScroll.animate().translationY(bottomMenuScroll.getHeight()).setDuration(140)
-                .withEndAction(() -> menuOverlay.setVisibility(View.GONE)).start();
+        startWithEndAction(
+                bottomMenuScroll.animate().translationY(bottomMenuScroll.getHeight()).setDuration(140),
+                () -> menuOverlay.setVisibility(View.GONE));
     }
 
     /** Colours every piece of browser chrome from the selected light / dark / OLED palette. */
@@ -3787,7 +3808,7 @@ public class MainActivity extends AppCompatActivity {
         // Recompute window insets so the layout matches the bars actually on screen.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
             decorView.requestApplyInsets();
-        } else {
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
             decorView.requestFitSystemWindows();
         }
         root.requestLayout();

@@ -24,3 +24,5 @@
 -keep class org.mozilla.** { *; }
 -keep interface org.mozilla.** { *; }
 -dontwarn org.mozilla.**
+-keep class com.example.geckobrowser.icscompat.** { *; }
+-keep interface com.example.geckobrowser.icscompat.** { *; }

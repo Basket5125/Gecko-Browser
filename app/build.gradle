@@ -20,7 +20,7 @@ android {
 
     defaultConfig {
         applicationId "com.example.geckobrowser"
-        minSdkVersion 16
+        minSdkVersion 14
         targetSdkVersion 33
         versionCode 1070
         versionName "0.7.0-gecko118.0.20231009140911"
@@ -177,6 +177,18 @@ def patchLibxulNeeded(File so) {
     b.putInt(dynOff + libc * 8 + 4, lgpl + "liblgpl".length())
     so.bytes = b.array()
     logger.lifecycle("Patched ${so}: added DT_NEEDED libs.so before libc.so")
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.instrumentation.transformClassesWith(
+                IcsCompatAsmFactory.class,
+                com.android.build.api.instrumentation.InstrumentationScope.ALL
+        ) {}
+        variant.instrumentation.setAsmFramesComputationMode(
+                com.android.build.api.instrumentation.FramesComputationMode.COMPUTE_FRAMES_FOR_INSTRUMENTED_METHODS
+        )
+    }
 }
 
 tasks.matching { it.name ==~ /merge\w*NativeLibs/ }.configureEach { task ->
