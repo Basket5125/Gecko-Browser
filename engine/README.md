@@ -164,3 +164,9 @@ new Java files added by the patches carry the MPL 2.0 header.
 The files in `port/` are not part of Mozilla's source tree; they are distributed under the same
 licence. `libcompat16.so` also contains code from the Android NDK's `libandroid_support`, which is
 covered by the NDK's own notices.
+
+## Corrected while the app is built
+
+`buildSrc/src/main/java/EngineFixes.java` changes one call in the engine's Java classes when the
+app is built (`AccessibilityNodeInfo.setInputType()` does not exist before Android 4.4). If you
+build the engine again, you can put a version check into `SessionAccessibility.java` instead.

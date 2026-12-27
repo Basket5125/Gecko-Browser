@@ -926,6 +926,8 @@ public class MainActivity extends AppCompatActivity {
                 .extensionsProcessEnabled(Extensions.needOwnProcess(this))
                 .remoteDebuggingEnabled(new File(getFilesDir(), "remote-debug").exists())
                 .loginAutofillEnabled(isPasswordSavingOn(this))
+                // GeckoView sets this pref itself at start, whatever user.js says.
+                .webFontsEnabled(!"0".equals(prefs.get("browser.display.use_document_fonts")))
                 .aboutConfigEnabled(true)
                 .build();
     }
@@ -1631,8 +1633,13 @@ public class MainActivity extends AppCompatActivity {
 
     private void openInPlayer(JSONObject video) {
         ArrayList<String> urls = new ArrayList<>();
-        JSONArray list = video.optJSONArray("urls");
-        for (int i = 0; list != null && i < list.length(); i++) {
+        JSONArray list;
+        try {
+            list = new JSONArray(video.optString("urls"));
+        } catch (JSONException e) {
+            list = new JSONArray();
+        }
+        for (int i = 0; i < list.length(); i++) {
             String url = list.optString(i);
             if (url.startsWith("http://") || url.startsWith("https://")) {
                 urls.add(url);

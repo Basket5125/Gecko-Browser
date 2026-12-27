@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "GeckoBrowser video finder",
-  "version": "2.2",
+  "version": "2.3",
   "description": "Tells the browser which video is playing, so it can open it in the phone's own player.",
   "browser_specific_settings": {"gecko": {"id": "player@geckobrowser"}},
   "permissions": ["webRequest", "nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons", "<all_urls>"],

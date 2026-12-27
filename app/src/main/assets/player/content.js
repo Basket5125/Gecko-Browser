@@ -70,7 +70,7 @@
   function send(type, v, urls) {
     connect().postMessage({
       type: type,
-      urls: urls,
+      urls: JSON.stringify(urls), // lists do not get through on Android before 4.4
       page: location.href,
       title: document.title || '',
       position: Math.floor((isFinite(v.currentTime) ? v.currentTime : 0) * 1000)
