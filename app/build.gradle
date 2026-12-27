@@ -36,6 +36,8 @@ android {
         targetSdkVersion 33
         versionCode 1090
         versionName "1.0-beta-gecko162.0.2"
+        // The browser is in English only, so translations inside the libraries are not needed.
+        resourceConfigurations += ['en']
 
 //        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -77,15 +79,12 @@ android {
     }
 
     buildTypes {
-//        compileOptions {
-//            sourceCompatibility JavaVersion.VERSION_1_8.toString()
-//            targetCompatibility JavaVersion.VERSION_1_8.toString()
-//        }
         release {
             if (keystorePropertiesFile.exists()) {
                 signingConfig signingConfigs.release
             }
             minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
