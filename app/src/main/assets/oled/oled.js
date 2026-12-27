@@ -22,6 +22,11 @@
     if (!el || el.nodeType !== 1 || !el.isConnected) {
       return;
     }
+    // Empty boxes are mostly placeholders shown while a page loads. They turn transparent
+    // later, and ours would stay black on top of the text.
+    if (!el.firstElementChild && !el.textContent.trim()) {
+      return;
+    }
     var bg = parse(getComputedStyle(el).backgroundColor);
     // Only solid colours: translucent ones (YouTube's chips, hover tints) are meant to
     // stand out from the page, and blended over a black page they would vanish.

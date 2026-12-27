@@ -824,6 +824,9 @@ public class MainActivity extends AppCompatActivity {
         boolean gpu = PageDrawing.useGpu(this);
         prefs.put("gfx.webrender.software", String.valueOf(!gpu));
         prefs.put("gfx.webrender.all", String.valueOf(gpu));
+        // Old Adreno drivers (Galaxy S4) leave out small slanted gradients when the shader also
+        // dithers them. Without it they are drawn, and there is less work for the GPU.
+        prefs.put("gfx.webrender.dithering", "false");
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
             // Touch scrolling (APZ) did nothing on Android 4.4 when the compositor lived in the
             // separate :gpu process. In the main process it works, and there is one process less.
@@ -965,6 +968,7 @@ public class MainActivity extends AppCompatActivity {
             "apz.overscroll.enabled", "browser.display.use_document_fonts",
             "browser.display.use_document_fonts.icon_font_allowlist",
             "dom.serviceWorkers.enabled", "dom.push.enabled", "dom.webnotifications.enabled",
+            "gfx.webrender.dithering",
             "dom.lazy-loading.margin.bottom", "beacon.enabled",
             "layout.frame_rate", "device.sensors.enabled", "nglayout.initialpaint.delay",
             "nglayout.initialpaint.delay_in_oopif", "dom.ipc.processCount",
@@ -2204,6 +2208,14 @@ public class MainActivity extends AppCompatActivity {
                 if (session == mGeckoSession) {
                     videoPlaying = false;
                     hidePlayerButton();
+                }
+                if (request.uri.startsWith("about:support")
+                        && Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+                    // The page tries the microphone; the sound system of Android 4 then
+                    // crashes the whole browser.
+                    Toast.makeText(MainActivity.this, R.string.page_unavailable,
+                            Toast.LENGTH_LONG).show();
+                    return GeckoResult.deny();
                 }
                 if (ExtensionPackage.isAddonDownload(request.uri)) {
                     String slug = ExtensionPackage.slugOf(tabState(session).url);
