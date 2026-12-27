@@ -107,29 +107,31 @@ final class Extensions {
         final ProgressDialog progress = ProgressDialog.show(activity, null,
                 activity.getString(R.string.ext_working), true, false);
         final File downloaded = new File(activity.getCacheDir(), "extension.xpi");
-        final File repacked = new File(activity.getCacheDir(), "extension-ready.xpi");
         final Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
             File ready = null;
             int problem = R.string.ext_error;
             try {
-                ready = ExtensionPackage.prepare(from.fetch(downloaded), repacked);
+                ready = from.fetch(downloaded);
+                ExtensionPackage.check(ready);
             } catch (ExtensionPackage.Problem e) {
+                ready = null;
                 problem = e.text;
             } catch (Exception e) {
+                ready = null;
                 Log.w("GeckoBrowser", "Extension not fetched", e);
             }
             final File file = ready;
             final int text = problem;
             main.post(() -> {
                 if (file == null) {
-                    finish(progress, downloaded, repacked);
+                    finish(progress, downloaded);
                     toast(activity.getString(text));
                     return;
                 }
                 dismiss(progress); // Gecko asks through Prompts now
                 controller.install(Uri.fromFile(file).toString()).accept(extension -> {
-                    finish(progress, downloaded, repacked);
+                    finish(progress, downloaded);
                     refresh(null);
                     if (Boolean.TRUE.equals(runtime.getSettings().getExtensionsProcessEnabled())) {
                         toast(activity.getString(R.string.ext_installed, name(extension)));
@@ -137,14 +139,17 @@ final class Extensions {
                         offerRestart(name(extension));
                     }
                 }, error -> {
-                    finish(progress, downloaded, repacked);
+                    finish(progress, downloaded);
                     int code = error instanceof WebExtension.InstallException
                             ? ((WebExtension.InstallException) error).code : 0;
                     if (code != WebExtension.InstallException.ErrorCodes.ERROR_USER_CANCELED) {
                         Log.w("GeckoBrowser", "Extension not installed", error);
                         toast(activity.getString(
                                 code == WebExtension.InstallException.ErrorCodes.ERROR_INCOMPATIBLE
-                                        ? R.string.ext_error_version : R.string.ext_error));
+                                        ? R.string.ext_error_version
+                                : code == WebExtension.InstallException.ErrorCodes
+                                        .ERROR_SIGNEDSTATE_REQUIRED
+                                        ? R.string.ext_error_unsigned : R.string.ext_error));
                     }
                 });
             });
@@ -161,13 +166,86 @@ final class Extensions {
                 .show();
     }
 
-    private void finish(ProgressDialog progress, File... files) {
+    private void finish(ProgressDialog progress, File file) {
         installSource = 0;
         dismiss(progress);
-        for (File file : files) {
-            //noinspection ResultOfMethodCallIgnored
-            file.delete();
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
+    }
+
+    /* ---------------- Extensions from GeckoView 118 ---------------- */
+
+    /** Extensions being replaced; the user has agreed to them when installing them. */
+    private static final java.util.Set<String> replacing = new java.util.HashSet<>();
+
+    /**
+     * uBlock Origin builds its filters in memory and holds every page until they are ready. One of
+     * its standard lists (malicious addresses) has grown to about 36 MB of text: on phones with
+     * little memory uBlock then cannot even save the result and starts over at each launch. The
+     * list is the user's choice, so only tell them, once.
+     */
+    private void adviseUblock(final WebExtension extension) {
+        final android.content.SharedPreferences data =
+                activity.getSharedPreferences("dataPrefs", Context.MODE_PRIVATE);
+        final String options = extension.metaData.optionsPageUrl;
+        if (data.getBoolean("ublockAdvice", false) || options == null
+                || !MainActivity.isSmallPhone(activity) || activity.isFinishing()) {
+            return;
         }
+        data.edit().putBoolean("ublockAdvice", true).apply();
+        new AlertDialog.Builder(activity, activity.dialogTheme())
+                .setTitle(R.string.ublock_slow_title)
+                .setMessage(R.string.ublock_slow_message)
+                .setPositiveButton(R.string.ublock_slow_open,
+                        (d, w) -> activity.openInNewTab(options + "#3p-filters.html"))
+                .setNegativeButton(R.string.dialog_ok, null)
+                .show();
+    }
+
+    /**
+     * Versions up to 0.8 had to repack extensions, which removed Mozilla's signature, and this
+     * engine switches those off. Puts the signed version in their place; same id, so settings
+     * and data stay.
+     */
+    private void replaceUnsigned(final WebExtension extension) {
+        final android.content.SharedPreferences data =
+                activity.getSharedPreferences("dataPrefs", Context.MODE_PRIVATE);
+        final String told = "extNotReplaced:" + extension.id;
+        if (data.getBoolean(told, false) || !replacing.add(extension.id)) {
+            return;
+        }
+        final String name = name(extension);
+        final File file = new File(activity.getCacheDir(),
+                "replace-" + Integer.toHexString(extension.id.hashCode()) + ".xpi");
+        final Handler main = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            try {
+                ExtensionPackage.download(runtime, extension.id, file);
+                main.post(() -> controller.install(Uri.fromFile(file).toString()).accept(done -> {
+                    replaced(extension.id, file);
+                    toast(activity.getString(R.string.ext_replaced, name));
+                    refresh(null);
+                }, error -> {
+                    Log.w("GeckoBrowser", "Extension not replaced: " + extension.id, error);
+                    replaced(extension.id, file); // next try at the next start
+                }));
+            } catch (ExtensionPackage.Problem e) {
+                main.post(() -> {
+                    replaced(extension.id, file);
+                    data.edit().putBoolean(told, true).apply();
+                    toast(activity.getString(R.string.ext_not_replaced, name));
+                });
+            } catch (IOException e) {
+                Log.w("GeckoBrowser", "Signed extension not fetched: " + extension.id, e);
+                main.post(() -> replaced(extension.id, file));
+            }
+        }, "extension-replace").start();
+    }
+
+    private static void replaced(String id, File file) {
+        replacing.remove(id);
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
     }
 
     private static void dismiss(Dialog dialog) {
@@ -196,6 +274,9 @@ final class Extensions {
                 String[] permissions, String[] origins) {
             if (MainActivity.UBLOCK_ID.equals(extension.id) && installSource == 0) {
                 return GeckoResult.allow(); // the ad blocker switched on in settings
+            }
+            if (replacing.contains(extension.id)) {
+                return GeckoResult.allow();
             }
             if (installSource == 0) {
                 return GeckoResult.deny(); // web pages cannot install anything themselves
@@ -271,6 +352,13 @@ final class Extensions {
                     installed.put(extension.id, extension);
                     extension.setActionDelegate(new Actions());
                     extension.setTabDelegate(new Tabs());
+                    if ((extension.metaData.disabledFlags
+                            & WebExtension.DisabledFlags.SIGNATURE) != 0) {
+                        replaceUnsigned(extension);
+                    } else if (MainActivity.UBLOCK_ID.equals(extension.id)
+                            && extension.metaData.enabled) {
+                        adviseUblock(extension);
+                    }
                 }
             }
             for (GeckoSession session : activity.openSessions()) {

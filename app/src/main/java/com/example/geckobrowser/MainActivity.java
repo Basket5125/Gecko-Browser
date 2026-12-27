@@ -722,8 +722,6 @@ public class MainActivity extends AppCompatActivity {
                 findViewById(id).setVisibility(View.GONE);
             }
         }
-        setupBottomMenu();
-
         SharedPreferences prefs = getSharedPreferences("settingsPrefs", MODE_PRIVATE);
 
 //        if (cookieStoreId != null) {
@@ -827,8 +825,8 @@ public class MainActivity extends AppCompatActivity {
         prefs.put("gfx.webrender.software", String.valueOf(!gpu));
         prefs.put("gfx.webrender.all", String.valueOf(gpu));
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
-            // GeckoView 118 on Android 4.4: touch scrolling (APZ) does nothing when the
-            // compositor lives in the separate :gpu process. Keep it in the main process.
+            // Touch scrolling (APZ) did nothing on Android 4.4 when the compositor lived in the
+            // separate :gpu process. In the main process it works, and there is one process less.
             prefs.put("layers.gpu-process.enabled", "false");
         }
         prefs.put("network.lna.skip-domains", "\"" + HostsRedirects.names() + "\"");
@@ -839,7 +837,6 @@ public class MainActivity extends AppCompatActivity {
             // Up to ~1.5 GB of RAM: one page process and small caches, so Android does not
             // have to kill the browser.
             prefs.put("dom.ipc.processCount", "1");
-            prefs.put("dom.ipc.processCount.webIsolated", "1");
             prefs.put("browser.sessionhistory.max_total_viewers", "0");
             prefs.put("browser.sessionhistory.max_entries", "20");
             prefs.put("browser.cache.memory.capacity", "8192");
@@ -866,32 +863,23 @@ public class MainActivity extends AppCompatActivity {
             prefs.put("image.animation_mode", "\"once\"");
             // Block all autoplay (also muted background video).
             prefs.put("media.autoplay.default", "5");
-            // No VP9/AV1 in MSE: YouTube & co. fall back to H.264, decoded in hardware.
-            prefs.put("media.mediasource.webm.enabled", "false");
+            // No AV1: YouTube & co. fall back to H.264, decoded in hardware.
             prefs.put("media.av1.enabled", "false");
             // Don't keep whole pages of back/forward history alive in RAM.
             prefs.put("browser.sessionhistory.max_total_viewers", "0");
-            // Fewer intermediate reflows while a page is still loading.
-            prefs.put("content.notify.interval", "500000");
             prefs.put("network.prefetch-next", "false");
             prefs.put("general.smoothScroll", "false");
             prefs.put("layout.css.backdrop-filter.enabled", "false");
         }
         if (level >= MORE_LITE) {
-            // Videos fetch only their metadata until you press play.
+            // Videos fetch nothing until you press play (1 = PRELOAD_NONE).
             prefs.put("media.preload.default", "1");
             prefs.put("media.preload.auto", "1");
-            // AVIF is slow to decode in software; servers then send WebP or JPEG.
-            prefs.put("image.avif.enabled", "false");
             // No background pings to trackers.
             prefs.put("beacon.enabled", "false");
             // No speculative DNS lookups / connections for links you may never open.
             prefs.put("network.dns.disablePrefetch", "true");
-            prefs.put("network.predictor.enabled", "false");
             prefs.put("network.http.speculative-parallel-limit", "0");
-            // Decline cookie banners automatically where Gecko knows the site.
-            prefs.put("cookiebanners.service.mode", "1");
-            prefs.put("cookiebanners.service.mode.privateBrowsing", "1");
             // No overscroll stretch effect to draw at the page edges.
             prefs.put("apz.overscroll.enabled", "false");
         }
@@ -912,19 +900,13 @@ public class MainActivity extends AppCompatActivity {
             prefs.put("device.sensors.enabled", "false");
             // First paint a little later, but far fewer half-finished ones.
             prefs.put("nglayout.initialpaint.delay", "250");
-            prefs.put("nglayout.initialpaint.delay_in_oopif", "250");
             // Lazy images start loading closer to the screen (default 600px ahead).
-            prefs.put("dom.image-lazy-loading.root-margin.bottom", "300");
+            prefs.put("dom.lazy-loading.margin.bottom", "\"300\"");
         }
         if (PageFont.isForced(this)) {
             prefs.put("browser.display.use_document_fonts", "0");
             prefs.put("browser.display.use_document_fonts.icon_font_allowlist", "\"" + ICON_FONTS + "\"");
         }
-        // The certificate Gecko 118 checks extensions with has expired: every one would be
-        // refused. See ExtensionPackage for what is checked instead.
-        prefs.put("xpinstall.signatures.required", "false");
-        // addons.mozilla.org then shows plain download links, which open our installer.
-        prefs.put("extensions.webapi.enabled", "false");
         StringBuilder userJs = new StringBuilder();
         for (java.util.Map.Entry<String, String> pref : prefs.entrySet()) {
             userJs.append(userPref(pref.getKey(), pref.getValue()));
@@ -958,6 +940,7 @@ public class MainActivity extends AppCompatActivity {
             + "Material Icons Outlined, Material Icons Round, Material Icons Sharp, "
             + "Material Icons Two Tone, Google Material Icons, Material Symbols Outlined, "
             + "Material Symbols Round, Material Symbols Rounded, Material Symbols Sharp, "
+            + "Google Material Icons Filled, Google Symbols, "
             + "FontAwesome, Font Awesome 5 Free, Font Awesome 5 Brands, Font Awesome 5 Pro, "
             + "Font Awesome 6 Free, Font Awesome 6 Brands, Font Awesome 6 Pro, "
             + "Font Awesome 7 Free, Font Awesome 7 Brands, bootstrap-icons, "
@@ -965,7 +948,10 @@ public class MainActivity extends AppCompatActivity {
             + "tabler-icons, feather, Phosphor, boxicons, IcoFont, Line Awesome Free, "
             + "Line Awesome Brands, la-solid-900, la-brands-400";
 
-    /** Engine prefs owned by the lite levels: dropped from prefs.js when not wanted. */
+    /**
+     * Engine prefs set by the browser: dropped from prefs.js when not wanted. The last lines are
+     * prefs of older versions, which still have to disappear from updated profiles.
+     */
     private static final String[] MANAGED_PREFS = {
             "ui.prefersReducedMotion", "image.animation_mode", "media.autoplay.default",
             "media.mediasource.webm.enabled", "media.av1.enabled",
@@ -977,7 +963,7 @@ public class MainActivity extends AppCompatActivity {
             "apz.overscroll.enabled", "browser.display.use_document_fonts",
             "browser.display.use_document_fonts.icon_font_allowlist",
             "dom.serviceWorkers.enabled", "dom.push.enabled", "dom.webnotifications.enabled",
-            "dom.image-lazy-loading.root-margin.bottom", "image.avif.enabled", "beacon.enabled",
+            "dom.lazy-loading.margin.bottom", "beacon.enabled",
             "layout.frame_rate", "device.sensors.enabled", "nglayout.initialpaint.delay",
             "nglayout.initialpaint.delay_in_oopif", "dom.ipc.processCount",
             "dom.ipc.processCount.webIsolated", "browser.sessionhistory.max_entries",
@@ -998,24 +984,24 @@ public class MainActivity extends AppCompatActivity {
             "apz.y_stationary_size_multiplier", "apz.y_skate_size_multiplier",
             "network.http.http3.enable", "browser.translations.enable", "browser.ml.enable",
             "extensions.ml.enabled", "browser.ipProtection.enabled",
-            "extensions.systemAddon.update.enabled"
+            "extensions.systemAddon.update.enabled",
+            "dom.image-lazy-loading.root-margin.bottom", "image.avif.enabled",
+            "xpinstall.signatures.required", "extensions.webapi.enabled"
     };
 
     /** Android 4.x or less than 3 GB of RAM: few processes and small caches from the start. */
-    private static boolean isSmallPhone(android.content.Context context) {
+    static boolean isSmallPhone(android.content.Context context) {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP
                 || totalMemory(context) < 3000L * 1024 * 1024;
     }
 
     /** What GeckoView 162 does by default is meant for phones with much more RAM. */
     private static void putSmallPhonePrefs(java.util.Map<String, String> prefs) {
-        // One process for all pages; none started in advance, no separate one for audio.
+        // One process for all pages, and none started in advance. (The one for decoding sound
+        // cannot be avoided: this engine refuses to do it elsewhere.)
         prefs.put("fission.autostart", "false");
-        prefs.put("fission.webContentIsolationStrategy", "0");
         prefs.put("dom.ipc.processCount", "1");
-        prefs.put("dom.ipc.processCount.webIsolated", "1");
         prefs.put("dom.ipc.processPrelaunch.enabled", "false");
-        prefs.put("media.utility-process.enabled", "false");
         // Collect script garbage earlier and keep fewer free chunks.
         prefs.put("javascript.options.mem.nursery.max_kb", "4096");
         prefs.put("javascript.options.mem.gc_high_frequency_small_heap_growth", "150");
@@ -1037,7 +1023,6 @@ public class MainActivity extends AppCompatActivity {
         // Services this browser does not use.
         prefs.put("browser.translations.enable", "false");
         prefs.put("browser.ml.enable", "false");
-        prefs.put("extensions.ml.enabled", "false");
         prefs.put("browser.ipProtection.enabled", "false");
         prefs.put("extensions.systemAddon.update.enabled", "false");
     }
@@ -1093,13 +1078,6 @@ public class MainActivity extends AppCompatActivity {
     }
 
     static final String UBLOCK_ID = "uBlock0@raymondhill.net";
-    /**
-     * Pinned to 1.67.0: newer releases add browser_specific_settings.gecko
-     * .data_collection_permissions, which GeckoView 118 rejects as a corrupt package.
-     * The filter lists still update on their own.
-     */
-    private static final String UBLOCK_URL =
-            "https://addons.mozilla.org/firefox/downloads/file/4598854/ublock_origin-1.67.0.xpi";
 
     /**
      * Optional ad blocking with uBlock Origin from addons.mozilla.org (signed by Mozilla).
@@ -1137,8 +1115,13 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             if (wanted && installed == null) {
-                resolveAdBlockerUrl(url -> controller.install(url).accept(
-                        extension -> {
+                downloadAdBlocker(file -> {
+                    if (file == null) {
+                        Toast.makeText(this, R.string.ad_blocker_failed, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    controller.install(Uri.fromFile(file).toString()).accept(extension -> {
+                            file.delete();
                             data.edit().putBoolean("ublockAuto", true).apply();
                             controller.setAllowedInPrivateBrowsing(extension, true)
                                     .accept(ignored -> this.extensions.refresh(null));
@@ -1146,10 +1129,12 @@ public class MainActivity extends AppCompatActivity {
                                     Toast.LENGTH_SHORT).show();
                         },
                         error -> {
-                            Log.w("GeckoBrowser", "Ad blocker install failed: " + url, error);
+                            file.delete();
+                            Log.w("GeckoBrowser", "Ad blocker install failed", error);
                             Toast.makeText(this, R.string.ad_blocker_failed,
                                     Toast.LENGTH_LONG).show();
-                        }));
+                        });
+                });
             } else if (!wanted && installed != null && data.getBoolean("ublockAuto", false)) {
                 // Only the copy this setting installed, not one the user added.
                 data.edit().remove("ublockAuto").apply();
@@ -1159,52 +1144,24 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** Plain callback: Consumer and friends only exist from Android 7. */
-    private interface UrlCallback {
-        void accept(String url);
+    private interface FileCallback {
+        void accept(File file);
     }
 
-    /** Fetches the pinned package through Gecko and installs it from a local file. */
-    private void resolveAdBlockerUrl(final UrlCallback onUrl) {
-        if (webExecutor == null) {
-            webExecutor = new org.mozilla.geckoview.GeckoWebExecutor(sGeckoRuntime);
-        }
+    /** Fetches uBlock Origin from addons.mozilla.org; null when that fails. */
+    private void downloadAdBlocker(final FileCallback done) {
+        final File target = new File(getCacheDir(), "ublock-origin.xpi");
         final Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
-            String local = downloadToFile(UBLOCK_URL, new File(getFilesDir(), "ublock-origin.xpi"));
-            final String resolved = local != null ? local : UBLOCK_URL;
-            main.post(() -> onUrl.accept(resolved));
+            File ready = null;
+            try {
+                ready = ExtensionPackage.download(sGeckoRuntime, UBLOCK_ID, target);
+            } catch (java.io.IOException e) {
+                Log.w("GeckoBrowser", "Ad blocker not downloaded", e);
+            }
+            final File file = ready;
+            main.post(() -> done.accept(file));
         }).start();
-    }
-
-    /** Blocking download through Gecko's network stack; returns a file:// URI or null. */
-    private String downloadToFile(String url, File target) {
-        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
-        final WebResponse[] holder = new WebResponse[1];
-        new Handler(Looper.getMainLooper()).post(() -> webExecutor.fetch(
-                new org.mozilla.geckoview.WebRequest(url)).accept(response -> {
-                    holder[0] = response;
-                    done.countDown();
-                }, error -> done.countDown()));
-        try {
-            done.await(60, java.util.concurrent.TimeUnit.SECONDS);
-            WebResponse response = holder[0];
-            if (response == null || response.body == null || response.statusCode >= 400) {
-                return null;
-            }
-            try (FileOutputStream out = new FileOutputStream(target)) {
-                byte[] buffer = new byte[64 * 1024];
-                int read;
-                while ((read = response.body.read(buffer)) > 0) {
-                    out.write(buffer, 0, read);
-                }
-            }
-            response.body.close();
-            Log.d("GeckoBrowser", "Ad blocker package saved: " + target.length() + " bytes");
-            return Uri.fromFile(target).toString();
-        } catch (Exception e) {
-            Log.w("GeckoBrowser", "Ad blocker package download failed", e);
-            return null;
-        }
     }
 
     private static final String OLED_ID = "oled@geckobrowser";
@@ -1491,15 +1448,24 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String RULES_ID = "rules@geckobrowser";
     private static org.mozilla.geckoview.WebExtension.Port sRulesPort;
-    /** Page loads waiting for the rules engine; null once it is installed. */
+    /**
+     * Page loads waiting for the rules engine on the first start of this app version; null when
+     * nothing has to wait. Later starts need no waiting here: the engine remembers the blocking
+     * listeners of installed extensions and holds requests until their background page runs.
+     */
     private static java.util.List<Runnable> sLoadsWaiting = new ArrayList<>();
 
     /** The engine that stops blocked files before they are requested (assets/webrules). */
     private void applySiteRules() {
         final android.content.Context context = getApplicationContext();
+        final SharedPreferences data = getSharedPreferences("dataPrefs", MODE_PRIVATE);
+        if (data.getInt("rulesInstalledBy", 0) == BuildConfig.VERSION_CODE) {
+            releaseWaitingLoads();
+        }
         sGeckoRuntime.getWebExtensionController()
                 .ensureBuiltIn("resource://android/assets/webrules/", RULES_ID)
                 .accept(extension -> {
+                    data.edit().putInt("rulesInstalledBy", BuildConfig.VERSION_CODE).apply();
                     extension.setMessageDelegate(new org.mozilla.geckoview.WebExtension.MessageDelegate() {
                         @Override
                         public void onConnect(org.mozilla.geckoview.WebExtension.Port port) {
@@ -3180,9 +3146,9 @@ public class MainActivity extends AppCompatActivity {
     /** Menu as a list rising from the bottom: icon + label rows separated by thin lines. */
     private void setupBottomMenu() {
         menuOverlay = findViewById(R.id.menuOverlay);
+        menuOverlay.setOnClickListener(view -> hideBottomMenu());
         bottomMenuScroll = findViewById(R.id.bottomMenuScroll);
         bottomMenuPanel = findViewById(R.id.bottomMenuPanel);
-        menuOverlay.setOnClickListener(view -> hideBottomMenu());
         bottomMenuPanel.removeAllViews();
         bottomMenuPanel.setBackgroundColor(ui.menuBackground);
         for (int i = 0; i < BOTTOM_MENU_ITEMS.length; i++) {
@@ -3251,6 +3217,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void showBottomMenu() {
         hideKeyboard(this);
+        if (menuOverlay == null) {
+            setupBottomMenu(); // not at start: it takes time and is often not needed
+        }
         boolean desktop = getSharedPreferences("settingsPrefs", MODE_PRIVATE)
                 .getBoolean("desktopMode", false);
         android.graphics.drawable.GradientDrawable box =

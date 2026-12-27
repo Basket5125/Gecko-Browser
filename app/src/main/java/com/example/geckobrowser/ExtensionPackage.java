@@ -16,22 +16,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
-import java.util.Enumeration;
-import java.util.Iterator;
-import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
-import java.util.zip.ZipOutputStream;
 
 /**
- * Gets Firefox extension packages (.xpi) into a form this Gecko version accepts.
- *
- * Gecko 118 cannot check Mozilla's signatures any more, because the certificate built into it
- * has expired; the browser therefore runs with xpinstall.signatures.required = false. Instead,
- * packages from addons.mozilla.org are compared with the SHA-256 the site publishes (over
- * HTTPS), and packages from files are marked as unchecked when the user is asked.
+ * Fetches Firefox extension packages (.xpi). Gecko itself checks that Mozilla has signed them;
+ * packages from addons.mozilla.org are also compared with the SHA-256 the site publishes.
  *
  * All methods block: not for the main thread.
  */
@@ -69,9 +60,13 @@ final class ExtensionPackage {
         return url != null && DOWNLOAD.matcher(url).matches();
     }
 
-    /** Downloads the newest version of an add-on that works with this Gecko. */
-    static File download(GeckoRuntime runtime, String slug, File target) throws IOException {
-        String next = API + slug + "/versions/?page_size=50";
+    /**
+     * Downloads the newest version of an add-on that works with this Gecko.
+     *
+     * @param addon its name in addresses on addons.mozilla.org, or its id
+     */
+    static File download(GeckoRuntime runtime, String addon, File target) throws IOException {
+        String next = API + android.net.Uri.encode(addon) + "/versions/?page_size=50";
         try {
             for (int page = 0; page < MAX_PAGES && next.startsWith(API); page++) {
                 JSONObject list = new JSONObject(readText(open(runtime, next)));
@@ -116,6 +111,9 @@ final class ExtensionPackage {
         try {
             WebResponse response = new GeckoWebExecutor(runtime)
                     .fetch(new WebRequest(url)).poll(60 * 1000L);
+            if (response != null && response.statusCode == 404) {
+                throw new Problem(R.string.ext_error_not_found);
+            }
             if (response == null || response.statusCode != 200 || response.body == null) {
                 throw new IOException("HTTP " + (response == null ? "-" : response.statusCode));
             }
@@ -178,91 +176,24 @@ final class ExtensionPackage {
         }
     }
 
-    /**
-     * Repacks the extension when its manifest has entries Gecko 118 refuses (newer add-ons
-     * must state "data_collection_permissions") or lacks the id it needs without a signature.
-     *
-     * @param target where the repacked file goes; the result is either this or {@code source}
-     */
-    static File prepare(File source, File target) throws IOException {
+    /** Refuses files that are no extension, or that Gecko would refuse for their signature. */
+    static void check(File file) throws IOException {
         ZipFile zip; // not try-with-resources: ZipFile is no Closeable before Android 4.4
         try {
-            zip = new ZipFile(source);
+            zip = new ZipFile(file);
         } catch (IOException e) {
             throw new Problem(R.string.ext_error_not_extension);
         }
         try {
-            ZipEntry entry = zip.getEntry("manifest.json");
-            if (entry == null) {
+            if (zip.getEntry("manifest.json") == null) {
                 throw new Problem(R.string.ext_error_not_extension);
             }
-            JSONObject manifest;
-            try {
-                manifest = new JSONObject(readText(zip.getInputStream(entry)));
-            } catch (JSONException e) {
-                throw new Problem(R.string.ext_error_not_extension);
+            if (zip.getEntry("META-INF/mozilla.rsa") == null
+                    && zip.getEntry("META-INF/cose.sig") == null) {
+                throw new Problem(R.string.ext_error_unsigned);
             }
-            // This engine accepts only packages signed by Mozilla, and any change breaks the
-            // signature. (GeckoView 118 needed the changes below: its certificate had expired.)
-            if (zip.getEntry("META-INF/mozilla.rsa") != null || !adapt(manifest, source)) {
-                return source;
-            }
-            try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(target))) {
-                out.setLevel(1);
-                for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements(); ) {
-                    ZipEntry old = all.nextElement();
-                    if (old.isDirectory() || old.getName().startsWith("META-INF/")) {
-                        continue; // the signature no longer matches
-                    }
-                    out.putNextEntry(new ZipEntry(old.getName()));
-                    if (old.getName().equals("manifest.json")) {
-                        out.write(manifest.toString().getBytes("UTF-8"));
-                    } else {
-                        try (InputStream in = zip.getInputStream(old)) {
-                            copy(in, out);
-                        }
-                    }
-                    out.closeEntry();
-                }
-            }
-            return target;
-        } catch (JSONException e) {
-            throw new Problem(R.string.ext_error_not_extension);
         } finally {
             zip.close();
         }
-    }
-
-    /** Makes the manifest acceptable; false when it already was. */
-    private static boolean adapt(JSONObject manifest, File source)
-            throws JSONException, IOException {
-        boolean changed = false;
-        String key = manifest.has("browser_specific_settings") || !manifest.has("applications")
-                ? "browser_specific_settings" : "applications";
-        JSONObject settings = manifest.optJSONObject(key);
-        if (settings == null) {
-            settings = new JSONObject();
-            manifest.put(key, settings);
-        }
-        JSONObject gecko = settings.optJSONObject("gecko");
-        if (gecko == null) {
-            gecko = new JSONObject();
-            settings.put("gecko", gecko);
-        }
-        for (Iterator<String> names = gecko.keys(); names.hasNext(); ) {
-            String name = names.next();
-            if (!name.equals("id") && !name.equals("update_url")
-                    && !name.equals("strict_min_version") && !name.equals("strict_max_version")) {
-                names.remove();
-                changed = true;
-            }
-        }
-        if (gecko.optString("id").isEmpty()) {
-            // Same name, same id: installing a newer file replaces the older one.
-            String name = manifest.optString("name") + "|" + manifest.optString("author");
-            gecko.put("id", "{" + UUID.nameUUIDFromBytes(name.getBytes("UTF-8")) + "}");
-            changed = true;
-        }
-        return changed;
     }
 }

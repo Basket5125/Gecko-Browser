@@ -251,7 +251,7 @@
     <string name="ext_install">Install</string>
     <string name="ext_allow">Allow</string>
     <string name="ext_from_site">From addons.mozilla.org.</string>
-    <string name="ext_from_file">From a file. Nobody has checked it: install it only if you trust where it came from.</string>
+    <string name="ext_from_file">From a file. Install it only if you trust where it came from.</string>
     <string name="ext_permissions">It can use:</string>
     <string name="ext_no_permissions">It needs no special permissions.</string>
     <string name="ext_all_sites">Your data on all websites</string>
@@ -265,6 +265,13 @@
     <string name="ext_error_version">No version of this extension works with this browser.</string>
     <string name="ext_error_damaged">The downloaded extension is damaged.</string>
     <string name="ext_error_not_extension">This file is not a Firefox extension.</string>
+    <string name="ext_error_unsigned">Mozilla has not signed this extension, so the browser cannot run it. Get it from addons.mozilla.org.</string>
+    <string name="ext_error_not_found">This extension is not on addons.mozilla.org.</string>
+    <string name="ublock_slow_title">Slow start with uBlock Origin</string>
+    <string name="ublock_slow_message">uBlock Origin holds all pages until its filter lists are loaded. The list "Online Malicious URL Blocklist" is now so large (about 36 MB) that this can take half a minute at every start on phones with little memory.\n\nTurning it off makes the browser start faster and use less memory, but uBlock then no longer blocks those addresses. You find it in the filter lists, under "Malware protection, security". Press "Apply changes" and leave the browser open for two minutes.</string>
+    <string name="ublock_slow_open">Filter lists</string>
+    <string name="ext_replaced">%s works again: replaced with the version signed by Mozilla</string>
+    <string name="ext_not_replaced">%s no longer works: this version of the browser runs only extensions signed by Mozilla, and it is not on addons.mozilla.org.</string>
     <string name="ext_off">off</string>
     <string name="ext_open">Open</string>
     <string name="ext_options">Settings</string>
