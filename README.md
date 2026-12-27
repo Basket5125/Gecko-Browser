@@ -37,7 +37,7 @@ Get the APK from [Releases](https://github.com/Basket5125/Gecko-Browser/releases
 
 | Version | Engine | Android | Processor |
 |---|---|---|---|
-| 1.0-beta (pre-release) | GeckoView 162 | 4.1+ | ARMv7 with NEON (`armeabi-v7a`) |
+| [1.0-beta](https://github.com/Basket5125/Gecko-Browser/releases/tag/v1.0-beta) | GeckoView 162 | 4.1+ | ARMv7 with NEON (`armeabi-v7a`) |
 | [0.8.0](https://github.com/Basket5125/Gecko-Browser/releases/tag/v0.8.0) | GeckoView 118 | 4.0+ | ARMv7, ARM64, x86, x86_64 |
 
 There is no ARM64 build with the new engine; 64-bit phones that still run 32-bit apps can use the
