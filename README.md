@@ -1,8 +1,10 @@
 # Gecko-Browser
 
 A lightweight Android web browser built on Mozilla's [GeckoView](https://mozilla.github.io/geckoview/),
-made to run well on old phones (Android 4.0+, tested on a Galaxy S4 with Android 4.4) and to stay
-usable on newer ones.
+made to run well on old phones: a current Gecko engine on Android 4.1 and newer, tested on a Galaxy
+S4 with Android 4.4.
+
+> **Note:** Most of this project was written by AI. If you don't like that, don't use it, but don't complain about it.
 
 Fork of [ethanc8/Gecko-Browser](https://github.com/ethanc8/Gecko-Browser).
 
@@ -13,7 +15,8 @@ Fork of [ethanc8/Gecko-Browser](https://github.com/ethanc8/Gecko-Browser).
 
 ## Features
 
-- GeckoView 118 – the last release that still supports Android 4.x
+- GeckoView 162.0.2, [modified](engine/README.md) to run on Android 4.1+ (Mozilla's own needs 8.0)
+- Pages drawn by the graphics chip or by the CPU, whichever works on the phone
 - Tabs: full-screen tab switcher, optional "keep pages loaded in every tab" mode
 - Bottom menu on the hardware menu key, history, bookmarks, downloads, share
 - Light, dark and OLED (pure black) themes
@@ -32,20 +35,45 @@ Fork of [ethanc8/Gecko-Browser](https://github.com/ethanc8/Gecko-Browser).
 
 Get the APK from [Releases](https://github.com/Basket5125/Gecko-Browser/releases):
 
-| APK | For |
-|---|---|
-| `armeabi-v7a` | most older 32-bit phones (e.g. Galaxy S4; NEON is required) |
-| `arm64-v8a` | most phones from 2016 on |
-| `x86` / `x86_64` | emulators, x86 tablets |
-| `universal` | any device (large) |
+| Version | Engine | Android | Processor |
+|---|---|---|---|
+| 1.0-beta (pre-release) | GeckoView 162 | 4.1+ | ARMv7 with NEON (`armeabi-v7a`) |
+| [0.8.0](https://github.com/Basket5125/Gecko-Browser/releases/tag/v0.8.0) | GeckoView 118 | 4.0+ | ARMv7, ARM64, x86, x86_64 |
+
+There is no ARM64 build with the new engine; 64-bit phones that still run 32-bit apps can use the
+ARMv7 one. The code of the version with GeckoView 118 is in the branch `gecko118`.
+
+Back up your data before you update from 0.8: going back to it with the same profile may not work.
 
 ## Build
 
-Requirements: JDK 17, Android SDK.
+Requirements: JDK 17, Android SDK (platform 34, build-tools 34.0.0), and the engine files.
+
+The engine is our own build of GeckoView 162.0.2. Its main library is larger than GitHub's 100 MB
+file limit, so the files are not in this repository. Build them from the sources in
+[engine/](engine/README.md), or take the libraries out of a released APK (`lib/armeabi-v7a/`; the
+Java part, `arm.aar`, still has to be built). The directory must look like this:
+
+```
+aar/arm.aar   arm/*.so      phones (armeabi-v7a)
+aar/x86.aar   x86/*.so      emulator
+SHA256SUMS                  optional; the libraries are checked against it
+```
+
+Name it in `local.properties` in the project root (git-ignored), next to the SDK:
+
+```properties
+sdk.dir=/path/to/Android/sdk
+gecko.engine.dir=/path/to/engine-files
+```
+
+Then:
 
 ```sh
-./gradlew assembleDebug      # app/build/outputs/apk/debug/
-./gradlew assembleRelease    # app/build/outputs/apk/release/
+./gradlew assembleDebug                 # app/build/outputs/apk/debug/
+./gradlew assembleRelease               # app/build/outputs/apk/release/
+./gradlew assembleDebug -Pgecko=x86     # for an x86 emulator
+./gradlew testDebugUnitTest
 ```
 
 Release signing reads `keystore.properties` in the project root (git-ignored):
@@ -59,35 +87,14 @@ keyPassword=...
 
 Without that file, release APKs are built unsigned.
 
-## Changing the GeckoView version
+Things that have to stay as they are for Android 4.x: `androidx.media3` 1.2.1 (the last version for
+Android 4.1), the forced old `androidx` versions in `app/build.gradle`, multidex and desugaring.
 
-1. Pick a version from Mozilla's Maven repository:
-   <https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview/>
-   (for Nightly/Beta: `geckoview-nightly/` and `geckoview-beta/` in the same repository).
-2. Edit `app/build.gradle`:
-
-   ```groovy
-   ext {
-       geckoviewChannel = ""   // "-nightly" or "-beta" for those channels
-       geckoviewVersion = "118.0.20231009140911"
-   }
-   ```
-
-3. Update `versionName` to match, then build.
-
-Minimum Android version by GeckoView release:
-
-| GeckoView | Minimum Android | `minSdkVersion` |
-|---|---|---|
-| up to 118 | 4.0 | 14 |
-| 119 – … | 5.0 | 21 |
-| current (160+) | 8.0 | 26 |
-
-Raise `minSdkVersion` in `app/build.gradle` when you move past 118. Newer GeckoView versions
-may also need a newer `compileSdkVersion` and Android Gradle Plugin.
+On the Android 4.1 emulator pages stay black, because it cannot show OpenGL surfaces. Create an
+empty file `files/texture-view` in the app's data directory to draw them another way.
 
 ## License
 
-[GPL-3.0](LICENSE). GeckoView is licensed under the [MPL-2.0](https://www.mozilla.org/MPL/2.0/).
-
-IcsCompat (src/main/java/../icscompat & buildSrc/src/main/java/IcsCompatAsmFactory.java) is licensed under the MIT license.
+[GPL-3.0](LICENSE). GeckoView and the changes to it in [engine/](engine/README.md) are licensed under
+the [MPL-2.0](https://www.mozilla.org/MPL/2.0/). The Roboto fonts (`app/src/main/assets/fonts`) are by
+Google, licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
