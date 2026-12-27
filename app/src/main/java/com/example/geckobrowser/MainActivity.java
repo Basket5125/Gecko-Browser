@@ -768,6 +768,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void setupGeckoView() {
         mGeckoView = findViewById(R.id.geckoView);
+        if (BuildConfig.DEBUG && new File(getFilesDir(), "keep-awake").exists()) {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        // Troubleshooting: an empty files/texture-view draws pages through a TextureView (the
+        // Android 4.1 emulator shows any OpenGL SurfaceView as black).
+        if (new File(getFilesDir(), "texture-view").exists()) {
+            mGeckoView.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW);
+        }
         if (sGeckoRuntime == null) {
             sGeckoRuntime = GeckoRuntime.create(getApplicationContext(), buildRuntimeSettings());
             FileUploads.clear(this);
@@ -811,20 +819,21 @@ public class MainActivity extends AppCompatActivity {
         openGeckoSession();
     }
 
-    /**
-     * Old GPUs/drivers (e.g. Adreno 3xx on Android 4.x) crash while compiling
-     * hardware WebRender shaders in the :gpu process, which Android reports as
-     * "app has stopped". Use software WebRender there instead.
-     */
     private GeckoRuntimeSettings buildRuntimeSettings() {
         // GeckoView ignores configFilePath below API 21, so engine prefs go into user.js.
         int level = liteLevel(this);
         java.util.LinkedHashMap<String, String> prefs = new java.util.LinkedHashMap<>();
+        boolean gpu = PageDrawing.useGpu(this);
+        prefs.put("gfx.webrender.software", String.valueOf(!gpu));
+        prefs.put("gfx.webrender.all", String.valueOf(gpu));
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
-            prefs.put("gfx.webrender.software", "true");
             // GeckoView 118 on Android 4.4: touch scrolling (APZ) does nothing when the
             // compositor lives in the separate :gpu process. Keep it in the main process.
             prefs.put("layers.gpu-process.enabled", "false");
+        }
+        prefs.put("network.lna.skip-domains", "\"" + HostsRedirects.names() + "\"");
+        if (isSmallPhone(this)) {
+            putSmallPhonePrefs(prefs);
         }
         if (isLowMemory(this)) {
             // Up to ~1.5 GB of RAM: one page process and small caches, so Android does not
@@ -907,6 +916,10 @@ public class MainActivity extends AppCompatActivity {
             // Lazy images start loading closer to the screen (default 600px ahead).
             prefs.put("dom.image-lazy-loading.root-margin.bottom", "300");
         }
+        if (PageFont.isForced(this)) {
+            prefs.put("browser.display.use_document_fonts", "0");
+            prefs.put("browser.display.use_document_fonts.icon_font_allowlist", "\"" + ICON_FONTS + "\"");
+        }
         // The certificate Gecko 118 checks extensions with has expired: every one would be
         // refused. See ExtensionPackage for what is checked instead.
         prefs.put("xpinstall.signatures.required", "false");
@@ -926,6 +939,8 @@ public class MainActivity extends AppCompatActivity {
         // Troubleshooting: an empty files/remote-debug (created over adb/root) turns on
         // Gecko's remote debugger socket.
         return new GeckoRuntimeSettings.Builder()
+                .debugLogging(false)
+                .consoleOutput(extra != null)
                 .extensionsProcessEnabled(Extensions.needOwnProcess(this))
                 .remoteDebuggingEnabled(new File(getFilesDir(), "remote-debug").exists())
                 .loginAutofillEnabled(isPasswordSavingOn(this))
@@ -972,15 +987,70 @@ public class MainActivity extends AppCompatActivity {
             "media.mediasource.eviction_threshold.video",
             "media.mediasource.eviction_threshold.audio",
             "media.peerconnection.ice.default_address_only", "media.peerconnection.ice.no_host",
-            "privacy.resistFingerprinting"
+            "privacy.resistFingerprinting", "fission.autostart",
+            "fission.webContentIsolationStrategy", "dom.ipc.processPrelaunch.enabled",
+            "media.utility-process.enabled", "javascript.options.mem.nursery.max_kb",
+            "javascript.options.mem.gc_high_frequency_small_heap_growth",
+            "javascript.options.mem.gc_low_frequency_heap_growth",
+            "javascript.options.mem.gc_allocation_threshold_mb",
+            "javascript.options.mem.gc_malloc_threshold_base_mb",
+            "javascript.options.mem.gc_min_empty_chunk_count",
+            "apz.y_stationary_size_multiplier", "apz.y_skate_size_multiplier",
+            "network.http.http3.enable", "browser.translations.enable", "browser.ml.enable",
+            "extensions.ml.enabled", "browser.ipProtection.enabled",
+            "extensions.systemAddon.update.enabled"
     };
 
-    private static boolean isLowMemory(android.content.Context context) {
+    /** Android 4.x or less than 3 GB of RAM: few processes and small caches from the start. */
+    private static boolean isSmallPhone(android.content.Context context) {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP
+                || totalMemory(context) < 3000L * 1024 * 1024;
+    }
+
+    /** What GeckoView 162 does by default is meant for phones with much more RAM. */
+    private static void putSmallPhonePrefs(java.util.Map<String, String> prefs) {
+        // One process for all pages; none started in advance, no separate one for audio.
+        prefs.put("fission.autostart", "false");
+        prefs.put("fission.webContentIsolationStrategy", "0");
+        prefs.put("dom.ipc.processCount", "1");
+        prefs.put("dom.ipc.processCount.webIsolated", "1");
+        prefs.put("dom.ipc.processPrelaunch.enabled", "false");
+        prefs.put("media.utility-process.enabled", "false");
+        // Collect script garbage earlier and keep fewer free chunks.
+        prefs.put("javascript.options.mem.nursery.max_kb", "4096");
+        prefs.put("javascript.options.mem.gc_high_frequency_small_heap_growth", "150");
+        prefs.put("javascript.options.mem.gc_low_frequency_heap_growth", "120");
+        prefs.put("javascript.options.mem.gc_allocation_threshold_mb", "12");
+        prefs.put("javascript.options.mem.gc_malloc_threshold_base_mb", "16");
+        prefs.put("javascript.options.mem.gc_min_empty_chunk_count", "0");
+        // Decoded images: a limit, and off-screen ones are dropped sooner.
+        prefs.put("image.mem.surfacecache.max_size_kb", "98304");
+        prefs.put("image.mem.surfacecache.min_expiration_ms", "20000");
+        prefs.put("browser.cache.memory.capacity", "12288");
+        prefs.put("browser.sessionhistory.max_total_viewers", "0");
+        prefs.put("browser.sessionhistory.max_entries", "25");
+        // Draw less beyond the edges of the screen.
+        prefs.put("apz.y_stationary_size_multiplier", "\"2.0\"");
+        prefs.put("apz.y_skate_size_multiplier", "\"2.5\"");
+        // HTTP/3 encrypts every packet in the browser itself: slow without AES in the CPU.
+        prefs.put("network.http.http3.enable", "false");
+        // Services this browser does not use.
+        prefs.put("browser.translations.enable", "false");
+        prefs.put("browser.ml.enable", "false");
+        prefs.put("extensions.ml.enabled", "false");
+        prefs.put("browser.ipProtection.enabled", "false");
+        prefs.put("extensions.systemAddon.update.enabled", "false");
+    }
+
+    private static long totalMemory(android.content.Context context) {
         android.app.ActivityManager.MemoryInfo memory = new android.app.ActivityManager.MemoryInfo();
         ((android.app.ActivityManager) context.getSystemService(ACTIVITY_SERVICE))
                 .getMemoryInfo(memory);
-        return com.example.geckobrowser.icscompat.IcsCompat.getTotalMem(memory)
-                < 1600L * 1024 * 1024;
+        return memory.totalMem;
+    }
+
+    private static boolean isLowMemory(android.content.Context context) {
+        return totalMemory(context) < 1600L * 1024 * 1024;
     }
 
     /** Live tabs by default on Android 5+; classic (one loaded page) on older phones. */
@@ -1990,6 +2060,7 @@ public class MainActivity extends AppCompatActivity {
             if (!profileDir.isDirectory() && !profileDir.mkdirs()) {
                 return;
             }
+            PageFont.apply(this, profileDir);
             File userJs = new File(profileDir, "user.js");
             if (!prefs.equals(readTextFile(userJs))) {
                 writeTextFile(userJs, prefs);
@@ -2087,6 +2158,11 @@ public class MainActivity extends AppCompatActivity {
             extensions.connect(target);
         }
         target.setContentDelegate(new GeckoSession.ContentDelegate() {
+            @Override
+            public void onFirstComposite(GeckoSession session) {
+                PageDrawing.drawn(MainActivity.this);
+            }
+
             @Override
             public void onFullScreen(GeckoSession session, boolean fullScreen) {
                 if (session == mGeckoSession) {
@@ -2188,7 +2264,8 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onLocationChange(GeckoSession session, String url,
-                    java.util.List<GeckoSession.PermissionDelegate.ContentPermission> perms) {
+                    java.util.List<GeckoSession.PermissionDelegate.ContentPermission> perms,
+                    Boolean hasUserGesture) {
                 // Fires for redirects and in-page navigation (history.pushState),
                 // which onPageStart does not report.
                 if (url == null || url.isEmpty()) {

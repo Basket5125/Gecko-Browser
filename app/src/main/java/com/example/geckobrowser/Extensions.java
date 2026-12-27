@@ -184,7 +184,16 @@ final class Extensions {
 
     private final class Prompts implements WebExtensionController.PromptDelegate {
         @Override
-        public GeckoResult<AllowOrDeny> onInstallPrompt(WebExtension extension) {
+        public GeckoResult<WebExtension.PermissionPromptResponse> onInstallPromptRequest(
+                WebExtension extension, String[] permissions, String[] origins,
+                String[] dataCollection) {
+            return askInstall(extension, permissions, origins).map(answer ->
+                    new WebExtension.PermissionPromptResponse(
+                            answer == AllowOrDeny.ALLOW, false, false));
+        }
+
+        private GeckoResult<AllowOrDeny> askInstall(WebExtension extension,
+                String[] permissions, String[] origins) {
             if (MainActivity.UBLOCK_ID.equals(extension.id) && installSource == 0) {
                 return GeckoResult.allow(); // the ad blocker switched on in settings
             }
@@ -192,22 +201,21 @@ final class Extensions {
                 return GeckoResult.deny(); // web pages cannot install anything themselves
             }
             StringBuilder text = new StringBuilder(activity.getString(installSource));
-            text.append("\n\n").append(permissions(extension.metaData.permissions,
-                    extension.metaData.origins));
+            text.append("\n\n").append(permissions(permissions, origins));
             return ask(activity.getString(R.string.ext_install_title, name(extension)),
                     text.toString(), R.string.ext_install);
         }
 
         @Override
-        public GeckoResult<AllowOrDeny> onUpdatePrompt(WebExtension current, WebExtension updated,
-                String[] newPermissions, String[] newOrigins) {
+        public GeckoResult<AllowOrDeny> onUpdatePrompt(WebExtension updated,
+                String[] newPermissions, String[] newOrigins, String[] newDataCollection) {
             return ask(activity.getString(R.string.ext_install_title, name(updated)),
                     permissions(newPermissions, newOrigins), R.string.ext_install);
         }
 
         @Override
         public GeckoResult<AllowOrDeny> onOptionalPrompt(WebExtension extension,
-                String[] permissions, String[] origins) {
+                String[] permissions, String[] origins, String[] dataCollection) {
             return ask(name(extension), permissions(permissions, origins), R.string.ext_allow);
         }
     }

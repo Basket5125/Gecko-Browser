@@ -6,3 +6,10 @@ build/
 keystore.properties
 *.jks
 *.keystore
+
+# Paths on this computer (Android SDK, engine files)
+local.properties
+
+# The engine is too big for GitHub; see "Build" in README.md
+*.so
+*.aar

@@ -152,7 +152,10 @@ final class OnlineUpdates {
                 .getBoolean("notifyUpdates", true);
     }
 
-    /** Compares the leading numbers: "v0.10.0" is newer than "0.9.1-gecko118...". */
+    /**
+     * Compares the leading numbers, then betas: "v0.10.0" is newer than "0.9.1-gecko118...",
+     * "v1.0" than "1.0-beta2", and that than "1.0-beta-gecko162...".
+     */
     static boolean isNewer(String candidate, String installed) {
         int[] a = numbers(candidate);
         int[] b = numbers(installed);
@@ -163,7 +166,16 @@ final class OnlineUpdates {
                 return x > y;
             }
         }
-        return false;
+        return beta(candidate) > beta(installed);
+    }
+
+    /** Number of the beta ("-beta" is the first), or the highest number for a full release. */
+    private static int beta(String version) {
+        Matcher m = Pattern.compile("^v?[\\d.]+-beta\\.?(\\d{0,8})(?:-|$)").matcher(version);
+        if (!m.find()) {
+            return Integer.MAX_VALUE;
+        }
+        return m.group(1).isEmpty() ? 1 : Integer.parseInt(m.group(1));
     }
 
     private static int[] numbers(String version) {

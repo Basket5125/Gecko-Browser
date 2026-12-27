@@ -162,6 +162,23 @@ public class SettingsActivity extends Activity {
                 }
                 editor.putString("ownBlocks",
                         ((EditText) findViewById(R.id.ownBlocksEditText)).getText().toString());
+                int checkedFont = ((android.widget.RadioGroup) findViewById(R.id.pageFontGroup))
+                        .getCheckedRadioButtonId();
+                String font = checkedFont == R.id.pageFontBuiltIn ? PageFont.BUILT_IN
+                        : checkedFont == R.id.pageFontOwn ? PageFont.OWN : PageFont.SYSTEM;
+                engineChanged |= ownFontPicked
+                        || !font.equals(PageFont.mode(SettingsActivity.this));
+                editor.putString("pageFont", font);
+                int checkedDrawing = ((android.widget.RadioGroup)
+                        findViewById(R.id.pageDrawingGroup)).getCheckedRadioButtonId();
+                String drawing = checkedDrawing == R.id.pageDrawingGpu ? PageDrawing.GPU
+                        : checkedDrawing == R.id.pageDrawingCpu ? PageDrawing.CPU
+                        : PageDrawing.AUTO;
+                if (!drawing.equals(PageDrawing.mode(SettingsActivity.this))) {
+                    engineChanged = true;
+                    editor.putString("pageDrawing", drawing);
+                    PageDrawing.forgetFailures(editor);
+                }
                 EditText e;
 
                 e = findViewById(R.id.userAgentEditText);
@@ -237,6 +254,7 @@ public class SettingsActivity extends Activity {
         }
         ((EditText) findViewById(R.id.ownBlocksEditText)).setText(prefs.getString("ownBlocks", ""));
         setUpRulesUpdate();
+        setUpPageFont();
 
         String themeName = UiTheme.currentName(this);
         ((android.widget.RadioGroup) findViewById(R.id.themeRadioGroup)).check(
@@ -261,10 +279,70 @@ public class SettingsActivity extends Activity {
             {R.id.alwaysMenuButtonToggle, "alwaysMenuButton", false, false},
             {R.id.hideNavButtonsToggle, "hideNavButtons", false, false},
             {R.id.notifyUpdatesToggle, "notifyUpdates", true, false},
+            {R.id.pageFontForceToggle, "pageFontForce", false, true},
             {R.id.hideLocalIpToggle, "hideLocalIp", true, true},
             {R.id.blockThirdPartyCookiesToggle, "blockThirdPartyCookies", false, true},
             {R.id.resistFingerprintingToggle, "resistFingerprinting", false, true},
     };
+
+    private static final int PICK_FONT = 1046;
+    /** A new font file was chosen on this visit, so the engine has to load it. */
+    private boolean ownFontPicked;
+
+    private void setUpPageFont() {
+        String drawing = PageDrawing.mode(this);
+        ((android.widget.RadioGroup) findViewById(R.id.pageDrawingGroup)).check(
+                PageDrawing.GPU.equals(drawing) ? R.id.pageDrawingGpu
+                : PageDrawing.CPU.equals(drawing) ? R.id.pageDrawingCpu : R.id.pageDrawingAuto);
+        String mode = PageFont.mode(this);
+        final android.widget.RadioGroup group = findViewById(R.id.pageFontGroup);
+        group.check(PageFont.BUILT_IN.equals(mode) ? R.id.pageFontBuiltIn
+                : PageFont.OWN.equals(mode) ? R.id.pageFontOwn : R.id.pageFontSystem);
+        // A click, not a check: tapping it again picks another file.
+        findViewById(R.id.pageFontOwn).setOnClickListener(view -> {
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.setType("*/*");
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            try {
+                startActivityForResult(Intent.createChooser(pick,
+                        getString(R.string.page_font_own)), PICK_FONT);
+            } catch (android.content.ActivityNotFoundException e) {
+                fontNotPicked(R.string.page_font_no_picker);
+            }
+        });
+    }
+
+    private void fontNotPicked(int message) {
+        if (message != 0) {
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
+        }
+        if (!PageFont.ownFile(this).exists()) {
+            ((android.widget.RadioGroup) findViewById(R.id.pageFontGroup))
+                    .check(R.id.pageFontSystem);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_FONT) {
+            return;
+        }
+        if (result != RESULT_OK || data == null || data.getData() == null) {
+            fontNotPicked(0);
+            return;
+        }
+        try {
+            java.io.InputStream in = getContentResolver().openInputStream(data.getData());
+            if (in != null && PageFont.importOwn(this, in)) {
+                ownFontPicked = true;
+                return;
+            }
+        } catch (java.io.IOException | SecurityException e) {
+            android.util.Log.w("GeckoBrowser", "Font not read", e);
+        }
+        fontNotPicked(R.string.page_font_bad);
+    }
 
     private void showRulesVersion() {
         ((android.widget.TextView) findViewById(R.id.rulesVersionText)).setText(getString(

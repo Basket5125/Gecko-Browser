@@ -38,7 +38,7 @@ import java.util.zip.ZipOutputStream;
 final class ExtensionPackage {
 
     private static final String API = "https://addons.mozilla.org/api/v5/addons/addon/";
-    private static final int GECKO_VERSION = 118;
+    private static final int GECKO_VERSION = 162;
     private static final int MAX_PAGES = 8;
     private static final long MAX_BYTES = 60L * 1024 * 1024;
     private static final Pattern PAGE = Pattern.compile(
@@ -202,7 +202,9 @@ final class ExtensionPackage {
             } catch (JSONException e) {
                 throw new Problem(R.string.ext_error_not_extension);
             }
-            if (!adapt(manifest, source)) {
+            // This engine accepts only packages signed by Mozilla, and any change breaks the
+            // signature. (GeckoView 118 needed the changes below: its certificate had expired.)
+            if (zip.getEntry("META-INF/mozilla.rsa") != null || !adapt(manifest, source)) {
                 return source;
             }
             try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(target))) {

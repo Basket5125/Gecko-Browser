@@ -1,8 +1,19 @@
 apply plugin: 'com.android.application'
 
-ext {
-    geckoviewChannel = "" //if nightly or beta wanted use "-nightly" or "-beta"
-    geckoviewVersion = "118.0.20231009140911"
+// Our build of GeckoView 162.0.2 for Android 4.1+ (sources and instructions in engine/). The
+// files are too big for GitHub, so local.properties names the directory they are in:
+//   gecko.engine.dir=/path/to/engine     with aar/arm.aar, arm/*.so, aar/x86.aar, x86/*.so
+def geckoArch = project.findProperty('gecko') == 'x86' ? 'x86' : 'arm' // -Pgecko=x86: emulator
+def geckoAbi = geckoArch == 'x86' ? 'x86' : 'armeabi-v7a'
+def localProperties = new Properties()
+if (rootProject.file("local.properties").exists()) {
+    rootProject.file("local.properties").withInputStream { localProperties.load(it) }
+}
+def engineDir = file(project.findProperty('geckoEngineDir')
+        ?: localProperties['gecko.engine.dir'] ?: rootProject.file("engine/files"))
+if (!new File(engineDir, "aar/${geckoArch}.aar").exists()) {
+    throw new GradleException("No GeckoView engine in ${engineDir}. "
+            + "Set gecko.engine.dir in local.properties, see README.md.")
 }
 
 // Release signing: values come from keystore.properties in the project root (not in git).
@@ -15,27 +26,37 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace "com.example.geckobrowser"
 
-    compileSdkVersion 33
+    compileSdkVersion 34
     buildToolsVersion "34.0.0"
 
     defaultConfig {
         applicationId "com.example.geckobrowser"
-        minSdkVersion 14
+        minSdkVersion 16
+        multiDexEnabled true
         targetSdkVersion 33
-        versionCode 1080
-        versionName "0.8.0-gecko118.0.20231009140911"
+        versionCode 1090
+        versionName "1.0-beta-gecko162.0.2"
 
 //        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // One APK per CPU architecture (each ~1/4 of the universal one) plus a universal APK.
+    // One architecture per build: the engine's Java part differs too.
     splits {
         abi {
             enable true
             reset()
-            include 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
-            universalApk true
+            include geckoAbi
+            universalApk false
         }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    // Classes with a Handler in a static field can then be tested on the computer.
+    testOptions {
+        unitTests.returnDefaultValues = true
     }
 
     signingConfigs {
@@ -47,6 +68,12 @@ android {
                 keyPassword keystoreProperties["keyPassword"]
             }
         }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+        coreLibraryDesugaringEnabled true
     }
 
     buildTypes {
@@ -64,7 +91,21 @@ android {
     }
 }
 
+// GeckoView 162 asks for androidx versions that no longer run below Android 6.
+configurations.configureEach {
+    resolutionStrategy {
+        force 'androidx.core:core:1.8.0', 'androidx.collection:collection:1.2.0',
+              'androidx.lifecycle:lifecycle-common:2.5.1', 'androidx.lifecycle:lifecycle-process:2.5.1',
+              'androidx.lifecycle:lifecycle-runtime:2.5.1', 'androidx.annotation:annotation-experimental:1.3.0',
+              'com.google.android.gms:play-services-fido:18.1.0'
+    }
+}
+tasks.matching { it.name ==~ /check\w*AarMetadata/ }.configureEach { enabled = false }
+
 dependencies {
+    implementation 'androidx.multidex:multidex:2.0.1'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'
+
     implementation fileTree(dir: "libs", include: ["*.jar"])
     implementation 'androidx.appcompat:appcompat:1.2.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.0.1'
@@ -77,9 +118,16 @@ dependencies {
 //    androidTestImplementation 'androidx.test.ext:junit:1.1.2'
 //    androidTestImplementation 'androidx.test.espresso:espresso-core:3.3.0'
 
-    implementation ("org.mozilla.geckoview:geckoview${geckoviewChannel}:${geckoviewVersion}") {
-        exclude module: 'snakeyaml' // disable non-compatible yaml library
-    }
+    // An AAR file has no dependency list, so what the engine needs is named here.
+    implementation files("${engineDir}/aar/${geckoArch}.aar")
+    implementation 'androidx.core:core:1.8.0'
+    implementation 'androidx.collection:collection:1.2.0'
+    implementation 'androidx.lifecycle:lifecycle-common:2.5.1'
+    implementation 'androidx.lifecycle:lifecycle-process:2.5.1'
+    implementation 'com.google.android.gms:play-services-fido:18.1.0'
+    // HLS inside web pages; 1.2.1 is the last media3 for Android 4.1.
+    implementation 'androidx.media3:media3-exoplayer:1.2.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.2.1'
     implementation "org.yaml:snakeyaml:1.26:android"
 // use updated yaml library compatible with old Android
 }
@@ -128,77 +176,30 @@ task generateLiteExtensions {
 android.sourceSets.main.assets.srcDirs += liteOut
 preBuild.dependsOn generateLiteExtensions
 
-// Android 4.3 and older have only 64 pthread keys per process, fewer than GeckoView 118
-// needs. Add libs.so (src/main/tlsshim/tlsshim.c, more keys) to libxul's DT_NEEDED list
-// just before libc.so, so libxul's pthread_key_* calls go there first. There is no spare
-// room in .dynstr for a new name, so the entry reuses the "libs.so" tail of
-// "liblgpllibs.so"; .dynamic has unused DT_NULL slots for the extra entry.
-def patchLibxulNeeded(File so) {
-    def b = java.nio.ByteBuffer.wrap(so.bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-    if (b.getInt(0) != 0x464c457f || b.get(4) != 1 || !((b.getShort(18) as int) in [40, 3])) {
-        throw new GradleException("${so}: not a 32-bit ARM / x86 ELF")
-    }
-    int phoff = b.getInt(28), phentsize = b.getShort(42) & 0xffff, phnum = b.getShort(44) & 0xffff
-    def loads = []
-    int dynOff = -1, dynSize = 0
-    for (int i = 0; i < phnum; i++) {
-        int p = phoff + i * phentsize
-        int type = b.getInt(p)
-        if (type == 1) loads << [off: b.getInt(p + 4), vaddr: b.getInt(p + 8), size: b.getInt(p + 16)]
-        if (type == 2) { dynOff = b.getInt(p + 4); dynSize = b.getInt(p + 16) }
-    }
-    def fileOffset = { int vaddr ->
-        def seg = loads.find { vaddr >= it.vaddr && vaddr < it.vaddr + it.size }
-        if (seg == null) throw new GradleException("${so}: address ${vaddr} not in a segment")
-        vaddr - seg.vaddr + seg.off
-    }
-    int count = dynSize.intdiv(8)
-    def tags = (0..<count).collect { b.getInt(dynOff + it * 8) }
-    def vals = (0..<count).collect { b.getInt(dynOff + it * 8 + 4) }
-    int strtab = fileOffset(vals[tags.indexOf(5)])
-    def str = { int off ->
-        int end = strtab + off
-        while (b.get(end) != 0) end++
-        new String(so.bytes, strtab + off, end - strtab - off, "US-ASCII")
-    }
-    def needed = (0..<count).findAll { tags[it] == 1 }
-    def names = needed.collect { str(vals[it]) }
-    if (names.contains("libs.so")) return // already patched
-    int libc = needed[names.indexOf("libc.so")]
-    int lgpl = vals[needed[names.indexOf("liblgpllibs.so")]]
-    int firstNull = tags.indexOf(0)
-    if (libc < 0 || lgpl < 0 || firstNull < 0 || firstNull + 1 >= count) {
-        throw new GradleException("${so}: unexpected dynamic section, cannot add libs.so")
-    }
-    // Move libc.so and everything after it down one slot, then put libs.so in front.
-    for (int i = firstNull; i > libc; i--) {
-        b.putInt(dynOff + i * 8, tags[i - 1])
-        b.putInt(dynOff + i * 8 + 4, vals[i - 1])
-    }
-    b.putInt(dynOff + libc * 8, 1)
-    b.putInt(dynOff + libc * 8 + 4, lgpl + "liblgpl".length())
-    so.bytes = b.array()
-    logger.lifecycle("Patched ${so}: added DT_NEEDED libs.so before libc.so")
-}
+// The engine's libraries, checked against SHA256SUMS so that a half-copied file is noticed.
+def engineLibs = file("$buildDir/generated/engineLibs")
 
-androidComponents {
-    onVariants(selector().all()) { variant ->
-        variant.instrumentation.transformClassesWith(
-                IcsCompatAsmFactory.class,
-                com.android.build.api.instrumentation.InstrumentationScope.ALL
-        ) {}
-        variant.instrumentation.setAsmFramesComputationMode(
-                com.android.build.api.instrumentation.FramesComputationMode.COMPUTE_FRAMES_FOR_INSTRUMENTED_METHODS
-        )
-    }
-}
-
-tasks.matching { it.name ==~ /merge\w*NativeLibs/ }.configureEach { task ->
-    task.doLast {
-        task.outputs.files.asFileTree.matching {
-            include '**/armeabi-v7a/libxul.so', '**/x86/libxul.so'
-        }.each {
-            patchLibxulNeeded(it)
+task copyEngineLibs(type: Sync) {
+    from(new File(engineDir, geckoArch)) { include '*.so' }
+    into new File(engineLibs, geckoAbi)
+    // Switching between arm and x86 must not leave the other one behind.
+    doFirst { project.delete(engineLibs) }
+    doLast {
+        def sums = new File(engineDir, "SHA256SUMS")
+        if (!sums.exists()) return
+        sums.eachLine { line ->
+            def (sum, name) = line.trim().split(/\s+\*?/, 2)
+            name = name.replaceFirst(/^\.\//, '')
+            if (!name.startsWith("${geckoArch}/")) return
+            def copied = new File(engineLibs, "${geckoAbi}/${name.substring(geckoArch.length() + 1)}")
+            def digest = java.security.MessageDigest.getInstance("SHA-256")
+            copied.eachByte(1 << 20) { bytes, n -> digest.update(bytes, 0, n) }
+            if (digest.digest().encodeHex().toString() != sum) {
+                throw new GradleException("${name} does not match SHA256SUMS")
+            }
         }
     }
 }
+
+android.sourceSets.main.jniLibs.srcDirs = [engineLibs]
+preBuild.dependsOn copyEngineLibs

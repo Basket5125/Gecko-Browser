@@ -274,4 +274,15 @@
     <string name="ext_private_off">Do not allow in private mode</string>
     <string name="ext_remove">Remove</string>
     <string name="ext_remove_confirm">Remove %s and its data?</string>
+    <string name="page_drawing">Drawing pages</string>
+    <string name="page_drawing_auto">Automatic (graphics chip where it is known to work)</string>
+    <string name="page_drawing_gpu">Graphics chip: smooth scrolling</string>
+    <string name="page_drawing_cpu">CPU: slower; choose it if pages look broken</string>
+    <string name="page_font">Font on web pages</string>
+    <string name="page_font_system">The phone\'s font</string>
+    <string name="page_font_builtin">Built-in Roboto (complete, with all accented letters)</string>
+    <string name="page_font_own">Your own font file (.ttf or .otf) – tap to choose</string>
+    <string name="page_font_force">Use this font on every page, instead of the fonts pages bring (saves data)</string>
+    <string name="page_font_bad">This file is not a font the phone can read</string>
+    <string name="page_font_no_picker">No app to choose files with. Install a file manager.</string>
 </resources>
