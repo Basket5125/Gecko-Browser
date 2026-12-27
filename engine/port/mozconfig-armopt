@@ -1,0 +1,26 @@
+# ARM release build (LTO + PGO). PORT_DIR is exported by build-gecko.sh and package.sh.
+# PGO_DIR: directory with merged.profdata and en-US.log, see ../README.md.
+ac_add_options --enable-project=mobile/android
+ac_add_options --target=arm-linux-androideabi
+ac_add_options --enable-release
+ac_add_options --enable-optimize
+ac_add_options --disable-debug
+ac_add_options --enable-debug-symbols=-g1
+ac_add_options --disable-tests
+ac_add_options --disable-crashreporter
+ac_add_options --disable-profiling
+# LTO and Mozilla's published ARM profile (taken from a 162.0.3 release build, see README).
+export MOZ_LTO=cross
+ac_add_options --enable-profile-use=cross
+ac_add_options --with-pgo-profile-path=${PGO_DIR:?set PGO_DIR}/merged.profdata
+ac_add_options --with-pgo-jarlog=${PGO_DIR:?set PGO_DIR}/en-US.log
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-armopt
+mk_add_options MOZ_MAKE_FLAGS="-j${JOBS:-32}"
+# Android 4.1: old hash table, no RELR, and libcompat16.so ahead of libc.so.
+# --as-needed drops libmediandk, libnativewindow and libsync, which 4.1 does not have.
+export LDFLAGS="-Wl,--hash-style=sysv -Wl,--pack-dyn-relocs=none -Wl,--as-needed -L${PORT_DIR:?}/out/arm -lcompat16 -landroid"
+ac_add_options --disable-elf-hack
+# Cross-language LTO needs the same LLVM major version (22) in rustc as in clang and lld.
+export RUSTUP_TOOLCHAIN=1.95.0
+export RUSTC=${RUSTUP_HOME:-$HOME/.rustup}/toolchains/1.95.0-x86_64-unknown-linux-gnu/bin/rustc
+export CARGO=${RUSTUP_HOME:-$HOME/.rustup}/toolchains/1.95.0-x86_64-unknown-linux-gnu/bin/cargo

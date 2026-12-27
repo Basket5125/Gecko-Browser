@@ -1,0 +1,1650 @@
+WebRender: work around the Adreno 3xx shader compiler, cache compiled programs there
+
+diff --git a/gfx/wr/webrender/res/blend.glsl b/gfx/wr/webrender/res/blend.glsl
+index d78d472e41..02dc76ee55 100644
+--- a/gfx/wr/webrender/res/blend.glsl
++++ b/gfx/wr/webrender/res/blend.glsl
+@@ -34,47 +34,30 @@ void SetupFilterParams(
+     out mat4 color_mat,
+     out highp int table_address
+ ) {
+-    float lumR = 0.2126;
+-    float lumG = 0.7152;
+-    float lumB = 0.0722;
+-    float oneMinusLumR = 1.0 - lumR;
+-    float oneMinusLumG = 1.0 - lumG;
+-    float oneMinusLumB = 1.0 - lumB;
+-    float invAmount = 1.0 - amount;
+-
+-    if (op == FILTER_GRAYSCALE) {
+-        color_mat = mat4(
+-            vec4(lumR + oneMinusLumR * invAmount, lumR - lumR * invAmount, lumR - lumR * invAmount, 0.0),
+-            vec4(lumG - lumG * invAmount, lumG + oneMinusLumG * invAmount, lumG - lumG * invAmount, 0.0),
+-            vec4(lumB - lumB * invAmount, lumB - lumB * invAmount, lumB + oneMinusLumB * invAmount, 0.0),
+-            vec4(0.0, 0.0, 0.0, 1.0)
+-        );
+-        color_offset = vec4(0.0);
+-    } else if (op ==  FILTER_HUE_ROTATE) {
+-        float c = cos(amount);
+-        float s = sin(amount);
+-        color_mat = mat4(
+-            vec4(lumR + oneMinusLumR * c - lumR * s, lumR - lumR * c + 0.143 * s, lumR - lumR * c - oneMinusLumR * s, 0.0),
+-            vec4(lumG - lumG * c - lumG * s, lumG + oneMinusLumG * c + 0.140 * s, lumG - lumG * c + lumG * s, 0.0),
+-            vec4(lumB - lumB * c + oneMinusLumB * s, lumB - lumB * c - 0.283 * s, lumB + oneMinusLumB * c + lumB * s, 0.0),
+-            vec4(0.0, 0.0, 0.0, 1.0)
+-        );
+-        color_offset = vec4(0.0);
+-    } else if (op ==   FILTER_SATURATE) {
+-        color_mat = mat4(
+-            vec4(invAmount * lumR + amount, invAmount * lumR, invAmount * lumR, 0.0),
+-            vec4(invAmount * lumG, invAmount * lumG + amount, invAmount * lumG, 0.0),
+-            vec4(invAmount * lumB, invAmount * lumB, invAmount * lumB + amount, 0.0),
+-            vec4(0.0, 0.0, 0.0, 1.0)
+-        );
+-        color_offset = vec4(0.0);
+-    } else if (op == FILTER_SEPIA) {
+-        color_mat = mat4(
+-            vec4(0.393 + 0.607 * invAmount, 0.349 - 0.349 * invAmount, 0.272 - 0.272 * invAmount, 0.0),
+-            vec4(0.769 - 0.769 * invAmount, 0.686 + 0.314 * invAmount, 0.534 - 0.534 * invAmount, 0.0),
+-            vec4(0.189 - 0.189 * invAmount, 0.168 - 0.168 * invAmount, 0.131 + 0.869 * invAmount, 0.0),
+-            vec4(0.0, 0.0, 0.0, 1.0)
+-        );
++    // One formula for the four color filters: separate matrices need more constants than old
++    // Adreno 3xx drivers allow in one shader.
++    if (op == FILTER_GRAYSCALE || op == FILTER_HUE_ROTATE || op == FILTER_SATURATE || op == FILTER_SEPIA) {
++        vec3 lum = vec3(0.2126, 0.7152, 0.0722);
++        vec3 r = lum.xxx;
++        vec3 g = lum.yyy;
++        vec3 b = lum.zzz;
++        float keep = 1.0 - amount;
++        float turn = 0.0;
++        if (op == FILTER_SEPIA) {
++            r = vec3(0.393, 0.349, 0.272);
++            g = vec3(0.769, 0.686, 0.534);
++            b = vec3(0.189, 0.168, 0.131);
++        } else if (op == FILTER_SATURATE) {
++            keep = amount;
++        } else if (op == FILTER_HUE_ROTATE) {
++            keep = cos(amount);
++            turn = sin(amount);
++        }
++        float mixed = 1.0 - keep;
++        r = r * mixed + vec3(keep, 0.0, 0.0) + vec3(turn) * vec3(-lum.x, 0.143, lum.x - 1.0);
++        g = g * mixed + vec3(0.0, keep, 0.0) + vec3(turn) * vec3(-lum.y, 0.140, lum.y);
++        b = b * mixed + vec3(0.0, 0.0, keep) + vec3(turn) * vec3(1.0 - lum.z, -0.283, lum.z);
++        color_mat = mat4(vec4(r, 0.0), vec4(g, 0.0), vec4(b, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
+         color_offset = vec4(0.0);
+     } else if (op == FILTER_COLOR_MATRIX) {
+         vec4 mat_data[4] = fetch_from_gpu_buffer_4f(gpu_data_address);
+@@ -149,38 +132,27 @@ vec4 ComponentTransfer(vec4 colora, vec4 vfuncs, highp int table_address) {
+     // Dynamically indexing a vector is buggy on some platforms, so use a temporary array
+     int[4] funcs = int[4](int(vfuncs.r), int(vfuncs.g), int(vfuncs.b), int(vfuncs.a));
+     for (int i = 0; i < 4; i++) {
+-        switch (funcs[i]) {
+-            case COMPONENT_TRANSFER_IDENTITY:
+-                break;
+-            case COMPONENT_TRANSFER_TABLE:
+-            case COMPONENT_TRANSFER_DISCRETE: {
+-                // fetch value from lookup table
++        int sw1_blend = funcs[i];
++        if (sw1_blend == COMPONENT_TRANSFER_IDENTITY) {
++        } else if (sw1_blend == COMPONENT_TRANSFER_TABLE || sw1_blend == COMPONENT_TRANSFER_DISCRETE) {
++            // fetch value from lookup table
+                 k = int(floor(colora[i]*255.0 + 0.5));
+                 texel = fetch_from_gpu_buffer_1f(table_address + offset + k/4);
+                 colora[i] = clamp(texel[k % 4], 0.0, 1.0);
+                 // offset plus 256/4 blocks
+                 offset = offset + 64;
+-                break;
+-            }
+-            case COMPONENT_TRANSFER_LINEAR: {
+-                // fetch the two values for use in the linear equation
++        } else if (sw1_blend == COMPONENT_TRANSFER_LINEAR) {
++            // fetch the two values for use in the linear equation
+                 texel = fetch_from_gpu_buffer_1f(table_address + offset);
+                 colora[i] = clamp(texel[0] * colora[i] + texel[1], 0.0, 1.0);
+                 // offset plus 1 block
+                 offset = offset + 1;
+-                break;
+-            }
+-            case COMPONENT_TRANSFER_GAMMA: {
+-                // fetch the three values for use in the gamma equation
++        } else if (sw1_blend == COMPONENT_TRANSFER_GAMMA) {
++            // fetch the three values for use in the gamma equation
+                 texel = fetch_from_gpu_buffer_1f(table_address + offset);
+                 colora[i] = clamp(texel[0] * pow(colora[i], texel[1]) + texel[2], 0.0, 1.0);
+                 // offset plus 1 block
+                 offset = offset + 1;
+-                break;
+-            }
+-            default:
+-                // shouldn't happen
+-                break;
+         }
+     }
+     return colora;
+@@ -201,36 +173,28 @@ void CalculateFilter(
+     alpha = Cs.a;
+     color = alpha != 0.0 ? Cs.rgb / alpha : Cs.rgb;
+ 
+-    switch (op) {
+-        case FILTER_CONTRAST:
+-            color = Contrast(color, amount);
+-            break;
+-        case FILTER_INVERT:
+-            color = Invert(color, amount);
+-            break;
+-        case FILTER_BRIGHTNESS:
+-            color = Brightness(color, amount);
+-            break;
+-        case FILTER_SRGB_TO_LINEAR:
+-            color = SrgbToLinear(color);
+-            break;
+-        case FILTER_LINEAR_TO_SRGB:
+-            color = LinearToSrgb(color);
+-            break;
+-        case FILTER_COMPONENT_TRANSFER: {
+-            // Get the unpremultiplied color with alpha.
++    int sw0_blend = op;
++    if (sw0_blend == FILTER_CONTRAST) {
++        color = Contrast(color, amount);
++    } else if (sw0_blend == FILTER_INVERT) {
++        color = Invert(color, amount);
++    } else if (sw0_blend == FILTER_BRIGHTNESS) {
++        color = Brightness(color, amount);
++    } else if (sw0_blend == FILTER_SRGB_TO_LINEAR) {
++        color = SrgbToLinear(color);
++    } else if (sw0_blend == FILTER_LINEAR_TO_SRGB) {
++        color = LinearToSrgb(color);
++    } else if (sw0_blend == FILTER_COMPONENT_TRANSFER) {
++        // Get the unpremultiplied color with alpha.
+             vec4 colora = vec4(color, alpha);
+             colora = ComponentTransfer(colora, v_funcs, table_address);
+             color = colora.rgb;
+             alpha = colora.a;
+-            break;
+-        }
+-        case FILTER_FLOOD:
+-            color = color_offset.rgb;
++    } else if (sw0_blend == FILTER_FLOOD) {
++        color = color_offset.rgb;
+             alpha = color_offset.a;
+-            break;
+-        default:
+-            // Color matrix type filters (sepia, hue-rotate, etc...)
++    } else {
++        // Color matrix type filters (sepia, hue-rotate, etc...)
+             vec4 result = color_mat * vec4(color, alpha) + color_offset;
+             result = clamp(result, vec4(0.0), vec4(1.0));
+             color = result.rgb;
+diff --git a/gfx/wr/webrender/res/composite.glsl b/gfx/wr/webrender/res/composite.glsl
+index f219dcdd6f..d49048df65 100644
+--- a/gfx/wr/webrender/res/composite.glsl
++++ b/gfx/wr/webrender/res/composite.glsl
+@@ -125,7 +125,7 @@ void main(void) {
+         aUvRect0.xy,
+         aUvRect0.zw,
+         uv,
+-        TEX_SIZE_YUV(sColor0),
++        TEX_SIZE_YUV(TEX_SIZE0),
+         vUV_y,
+         vUVBounds_y
+     );
+@@ -133,7 +133,7 @@ void main(void) {
+         aUvRect1.xy,
+         aUvRect1.zw,
+         uv,
+-        TEX_SIZE_YUV(sColor1),
++        TEX_SIZE_YUV(TEX_SIZE1),
+         vUV_u,
+         vUVBounds_u
+     );
+@@ -141,7 +141,7 @@ void main(void) {
+         aUvRect2.xy,
+         aUvRect2.zw,
+         uv,
+-        TEX_SIZE_YUV(sColor2),
++        TEX_SIZE_YUV(TEX_SIZE2),
+         vUV_v,
+         vUVBounds_v
+     );
+@@ -157,7 +157,7 @@ void main(void) {
+ #elif defined(WR_FEATURE_TEXTURE_EXTERNAL_ESSL1)
+         vec2 texture_size = uTextureSize;
+ #else
+-        vec2 texture_size = vec2(TEX_SIZE(sColor0));
++        vec2 texture_size = vec2(TEX_SIZE0);
+ #endif
+         uvBounds += vec4(0.5, 0.5, -0.5, -0.5);
+     #ifndef WR_FEATURE_TEXTURE_RECT
+diff --git a/gfx/wr/webrender/res/cs_blur.glsl b/gfx/wr/webrender/res/cs_blur.glsl
+index 94adcef27d..170a94b71b 100644
+--- a/gfx/wr/webrender/res/cs_blur.glsl
++++ b/gfx/wr/webrender/res/cs_blur.glsl
+@@ -79,7 +79,7 @@ void main(void) {
+ 
+     RectWithEndpoint target_rect = blur_task.task_rect;
+ 
+-    vec2 texture_size = vec2(TEX_SIZE(sColor0).xy);
++    vec2 texture_size = vec2(TEX_SIZE0.xy);
+ 
+     // Ensure that the support is an even number of pixels to simplify the
+     // fragment shader logic.
+@@ -96,21 +96,19 @@ void main(void) {
+         vGaussCoefficients = vec2(1.0, 1.0);
+     }
+ 
+-    switch (aBlurDirection) {
+-        case DIR_HORIZONTAL:
+-            vOffsetScale = vec2(
++    int sw0_csblur = aBlurDirection;
++    if (sw0_csblur == DIR_HORIZONTAL) {
++        vOffsetScale = vec2(
+                 1.0 / (src_rect.p1.x - src_rect.p0.x),
+                 0.0
+             );
+-            break;
+-        case DIR_VERTICAL:
+-            vOffsetScale = vec2(
++    } else if (sw0_csblur == DIR_VERTICAL) {
++        vOffsetScale = vec2(
+                 0.0,
+                 1.0 / (src_rect.p1.y - src_rect.p0.y)
+             );
+-            break;
+-        default:
+-            vOffsetScale = vec2(0.0);
++    } else {
++        vOffsetScale = vec2(0.0);
+     }
+ 
+     vUvRect = vec4(src_rect.p0, src_rect.p1);
+diff --git a/gfx/wr/webrender/res/cs_border_segment.glsl b/gfx/wr/webrender/res/cs_border_segment.glsl
+index 7229106994..3cf770a016 100644
+--- a/gfx/wr/webrender/res/cs_border_segment.glsl
++++ b/gfx/wr/webrender/res/cs_border_segment.glsl
+@@ -71,23 +71,18 @@ varying highp vec2 vPos;
+ vec2 get_outer_corner_scale(int segment) {
+     vec2 p;
+ 
+-    switch (segment) {
+-        case SEGMENT_TOP_LEFT:
+-            p = vec2(0.0, 0.0);
+-            break;
+-        case SEGMENT_TOP_RIGHT:
+-            p = vec2(1.0, 0.0);
+-            break;
+-        case SEGMENT_BOTTOM_RIGHT:
+-            p = vec2(1.0, 1.0);
+-            break;
+-        case SEGMENT_BOTTOM_LEFT:
+-            p = vec2(0.0, 1.0);
+-            break;
+-        default:
+-            // The result is only used for non-default segment cases
++    int sw6_csbordersegment = segment;
++    if (sw6_csbordersegment == SEGMENT_TOP_LEFT) {
++        p = vec2(0.0, 0.0);
++    } else if (sw6_csbordersegment == SEGMENT_TOP_RIGHT) {
++        p = vec2(1.0, 0.0);
++    } else if (sw6_csbordersegment == SEGMENT_BOTTOM_RIGHT) {
++        p = vec2(1.0, 1.0);
++    } else if (sw6_csbordersegment == SEGMENT_BOTTOM_LEFT) {
++        p = vec2(0.0, 1.0);
++    } else {
++        // The result is only used for non-default segment cases
+             p = vec2(0.0);
+-            break;
+     }
+ 
+     return p;
+@@ -120,19 +115,16 @@ vec4[2] get_colors_for_side(vec4 color, int style) {
+ 
+     bool is_black = color.rgb == vec3(0.0, 0.0, 0.0);
+ 
+-    switch (style) {
+-        case BORDER_STYLE_GROOVE:
+-            result[0] = mod_color(color, is_black, true);
++    int sw5_csbordersegment = style;
++    if (sw5_csbordersegment == BORDER_STYLE_GROOVE) {
++        result[0] = mod_color(color, is_black, true);
+             result[1] = mod_color(color, is_black, false);
+-            break;
+-        case BORDER_STYLE_RIDGE:
+-            result[0] = mod_color(color, is_black, false);
++    } else if (sw5_csbordersegment == BORDER_STYLE_RIDGE) {
++        result[0] = mod_color(color, is_black, false);
+             result[1] = mod_color(color, is_black, true);
+-            break;
+-        default:
+-            result[0] = color;
++    } else {
++        result[0] = color;
+             result[1] = color;
+-            break;
+     }
+ 
+     return result;
+@@ -157,31 +149,21 @@ void main(void) {
+     // Derive the positions for the edge clips, which must be handled
+     // differently between corners and edges.
+     vec2 edge_reference = vec2(0.0);
+-    switch (segment) {
+-        case SEGMENT_TOP_LEFT:
+-            edge_axis = ivec2(0, 1);
++    int sw4_csbordersegment = segment;
++    if (sw4_csbordersegment == SEGMENT_TOP_LEFT) {
++        edge_axis = ivec2(0, 1);
+             edge_reference = outer;
+-            break;
+-        case SEGMENT_TOP_RIGHT:
+-            edge_axis = ivec2(1, 0);
++    } else if (sw4_csbordersegment == SEGMENT_TOP_RIGHT) {
++        edge_axis = ivec2(1, 0);
+             edge_reference = vec2(outer.x - data.widths.x, outer.y);
+-            break;
+-        case SEGMENT_BOTTOM_RIGHT:
+-            edge_axis = ivec2(0, 1);
++    } else if (sw4_csbordersegment == SEGMENT_BOTTOM_RIGHT) {
++        edge_axis = ivec2(0, 1);
+             edge_reference = outer - data.widths;
+-            break;
+-        case SEGMENT_BOTTOM_LEFT:
+-            edge_axis = ivec2(1, 0);
++    } else if (sw4_csbordersegment == SEGMENT_BOTTOM_LEFT) {
++        edge_axis = ivec2(1, 0);
+             edge_reference = vec2(outer.x, outer.y - data.widths.y);
+-            break;
+-        case SEGMENT_TOP:
+-        case SEGMENT_BOTTOM:
+-            edge_axis = ivec2(1, 1);
+-            break;
+-        case SEGMENT_LEFT:
+-        case SEGMENT_RIGHT:
+-        default:
+-            break;
++    } else if (sw4_csbordersegment == SEGMENT_TOP || sw4_csbordersegment == SEGMENT_BOTTOM) {
++        edge_axis = ivec2(1, 1);
+     }
+ 
+     vSegment_ClipMode_DataAddress = vec3(float(segment), float(clip_mode), float(aGpuDataAddress));
+@@ -262,9 +244,9 @@ vec4 evaluate_color_for_style_in_corner(
+     int segment,
+     float aa_range
+ ) {
+-    switch (style) {
+-        case BORDER_STYLE_DOUBLE: {
+-            // Get the distances from 0.33 of the radii, and
++    int sw3_csbordersegment = style;
++    if (sw3_csbordersegment == BORDER_STYLE_DOUBLE) {
++        // Get the distances from 0.33 of the radii, and
+             // also 0.67 of the radii. Use these to form a
+             // SDF subtraction which will clip out the inside
+             // third of the rounded edge.
+@@ -306,11 +288,8 @@ vec4 evaluate_color_for_style_in_corner(
+             float d = min(-d_radii_a, d_radii_b);
+ 
+             color0 *= distance_aa(aa_range, d);
+-            break;
+-        }
+-        case BORDER_STYLE_GROOVE:
+-        case BORDER_STYLE_RIDGE: {
+-            float d;
++    } else if (sw3_csbordersegment == BORDER_STYLE_GROOVE || sw3_csbordersegment == BORDER_STYLE_RIDGE) {
++        float d;
+ #ifdef WR_FEATURE_SUPERELLIPSE
+             if (data.shape == 1.0) {
+ #endif
+@@ -333,20 +312,21 @@ vec4 evaluate_color_for_style_in_corner(
+ #endif
+             float alpha = distance_aa(aa_range, d);
+             float swizzled_factor;
+-            switch (segment) {
+-                case SEGMENT_TOP_LEFT: swizzled_factor = 0.0; break;
+-                case SEGMENT_TOP_RIGHT: swizzled_factor = mix_factor; break;
+-                case SEGMENT_BOTTOM_RIGHT: swizzled_factor = 1.0; break;
+-                case SEGMENT_BOTTOM_LEFT: swizzled_factor = 1.0 - mix_factor; break;
+-                default: swizzled_factor = 0.0; break;
++            int sw2_csbordersegment = segment;
++            if (sw2_csbordersegment == SEGMENT_TOP_LEFT) {
++                swizzled_factor = 0.0;
++            } else if (sw2_csbordersegment == SEGMENT_TOP_RIGHT) {
++                swizzled_factor = mix_factor;
++            } else if (sw2_csbordersegment == SEGMENT_BOTTOM_RIGHT) {
++                swizzled_factor = 1.0;
++            } else if (sw2_csbordersegment == SEGMENT_BOTTOM_LEFT) {
++                swizzled_factor = 1.0 - mix_factor;
++            } else {
++                swizzled_factor = 0.0;
+             };
+             vec4 c0 = mix(color1, color0, swizzled_factor);
+             vec4 c1 = mix(color0, color1, swizzled_factor);
+             color0 = mix(c0, c1, alpha);
+-            break;
+-        }
+-        default:
+-            break;
+     }
+ 
+     return color0;
+@@ -362,9 +342,9 @@ vec4 evaluate_color_for_style_in_edge(
+ ) {
+     vec2 edge_axis = edge_axis_id != 0 ? vec2(0.0, 1.0) : vec2(1.0, 0.0);
+     float pos = dot(pos_vec, edge_axis);
+-    switch (style) {
+-        case BORDER_STYLE_DOUBLE: {
+-            float d = -1.0;
++    int sw1_csbordersegment = style;
++    if (sw1_csbordersegment == BORDER_STYLE_DOUBLE) {
++        float d = -1.0;
+             float partial_width = dot(vPartialWidths.xy, edge_axis);
+             if (partial_width >= 1.0) {
+                 vec2 ref = vec2(
+@@ -374,18 +354,11 @@ vec4 evaluate_color_for_style_in_edge(
+                 d = min(pos - ref.x, ref.y - pos);
+             }
+             color0 *= distance_aa(aa_range, d);
+-            break;
+-        }
+-        case BORDER_STYLE_GROOVE:
+-        case BORDER_STYLE_RIDGE: {
+-            float ref = dot(vEdgeReference.xy + vPartialWidths.zw, edge_axis);
++    } else if (sw1_csbordersegment == BORDER_STYLE_GROOVE || sw1_csbordersegment == BORDER_STYLE_RIDGE) {
++        float ref = dot(vEdgeReference.xy + vPartialWidths.zw, edge_axis);
+             float d = pos - ref;
+             float alpha = distance_aa(aa_range, d);
+             color0 = mix(color0, color1, alpha);
+-            break;
+-        }
+-        default:
+-            break;
+     }
+ 
+     return color0;
+@@ -414,9 +387,9 @@ void main(void) {
+     bool in_clip_region = all(lessThan(vClipCenter_Sign.zw * clip_relative_pos, vec2(0.0)));
+     float d = -1.0;
+ 
+-    switch (clip_mode) {
+-        case CLIP_DOT: {
+-            // Set clip distance based or dot position and radius.
++    int sw0_csbordersegment = clip_mode;
++    if (sw0_csbordersegment == CLIP_DOT) {
++        // Set clip distance based or dot position and radius.
+             if (vClipParams1.w != 0.0) {
+                 // Square dots are pixel aligned and drawn without AA.
+                 vec2 offset = abs(vPos - vClipParams1.xy);
+@@ -424,10 +397,8 @@ void main(void) {
+             } else {
+                 d = distance(vClipParams1.xy, vPos) - vClipParams1.z;
+             }
+-            break;
+-        }
+-        case CLIP_DASH_EDGE: {
+-            bool is_vertical = vClipParams1.x == 0.;
++    } else if (sw0_csbordersegment == CLIP_DASH_EDGE) {
++        bool is_vertical = vClipParams1.x == 0.;
+             float half_dash = is_vertical ? vClipParams1.y : vClipParams1.x;
+             // We want to draw something like:
+             // +---+---+---+---+
+@@ -438,10 +409,8 @@ void main(void) {
+             if (!in_dash) {
+                 d = 1.;
+             }
+-            break;
+-        }
+-        case CLIP_DASH_CORNER: {
+-            // Get SDF for the two line/tangent clip lines,
++    } else if (sw0_csbordersegment == CLIP_DASH_CORNER) {
++        // Get SDF for the two line/tangent clip lines,
+             // do SDF subtract to get clip distance.
+             float d0 = distance_to_line(vClipParams1.xy,
+                                         vClipParams1.zw,
+@@ -450,11 +419,6 @@ void main(void) {
+                                         vClipParams2.zw,
+                                         vPos);
+             d = max(d0, -d1);
+-            break;
+-        }
+-        case CLIP_NONE:
+-        default:
+-            break;
+     }
+ 
+     if (in_clip_region) {
+diff --git a/gfx/wr/webrender/res/cs_border_solid.glsl b/gfx/wr/webrender/res/cs_border_solid.glsl
+index 05d314571e..a3343a6460 100644
+--- a/gfx/wr/webrender/res/cs_border_solid.glsl
++++ b/gfx/wr/webrender/res/cs_border_solid.glsl
+@@ -51,23 +51,18 @@ varying highp vec2 vPos;
+ vec2 get_outer_corner_scale(int segment) {
+     vec2 p;
+ 
+-    switch (segment) {
+-        case SEGMENT_TOP_LEFT:
+-            p = vec2(0.0, 0.0);
+-            break;
+-        case SEGMENT_TOP_RIGHT:
+-            p = vec2(1.0, 0.0);
+-            break;
+-        case SEGMENT_BOTTOM_RIGHT:
+-            p = vec2(1.0, 1.0);
+-            break;
+-        case SEGMENT_BOTTOM_LEFT:
+-            p = vec2(0.0, 1.0);
+-            break;
+-        default:
+-            // The result is only used for non-default segment cases
++    int sw1_csbordersolid = segment;
++    if (sw1_csbordersolid == SEGMENT_TOP_LEFT) {
++        p = vec2(0.0, 0.0);
++    } else if (sw1_csbordersolid == SEGMENT_TOP_RIGHT) {
++        p = vec2(1.0, 0.0);
++    } else if (sw1_csbordersolid == SEGMENT_BOTTOM_RIGHT) {
++        p = vec2(1.0, 1.0);
++    } else if (sw1_csbordersolid == SEGMENT_BOTTOM_LEFT) {
++        p = vec2(0.0, 1.0);
++    } else {
++        // The result is only used for non-default segment cases
+             p = vec2(0.0);
+-            break;
+     }
+ 
+     return p;
+@@ -86,17 +81,11 @@ void main(void) {
+     vec2 clip_sign = 1.0 - 2.0 * outer_scale;
+ 
+     int mix_colors;
+-    switch (segment) {
+-        case SEGMENT_TOP_LEFT:
+-        case SEGMENT_TOP_RIGHT:
+-        case SEGMENT_BOTTOM_RIGHT:
+-        case SEGMENT_BOTTOM_LEFT: {
+-            mix_colors = do_aa ? MIX_AA : MIX_NO_AA;
+-            break;
+-        }
+-        default:
+-            mix_colors = DONT_MIX;
+-            break;
++    int sw0_csbordersolid = segment;
++    if (sw0_csbordersolid == SEGMENT_TOP_LEFT || sw0_csbordersolid == SEGMENT_TOP_RIGHT || sw0_csbordersolid == SEGMENT_BOTTOM_RIGHT || sw0_csbordersolid == SEGMENT_BOTTOM_LEFT) {
++        mix_colors = do_aa ? MIX_AA : MIX_NO_AA;
++    } else {
++        mix_colors = DONT_MIX;
+     }
+ 
+     vMixColors.x = mix_colors;
+diff --git a/gfx/wr/webrender/res/cs_line_decoration.glsl b/gfx/wr/webrender/res/cs_line_decoration.glsl
+index 00ed2e249a..ad955cdf47 100644
+--- a/gfx/wr/webrender/res/cs_line_decoration.glsl
++++ b/gfx/wr/webrender/res/cs_line_decoration.glsl
+@@ -44,29 +44,23 @@ void main(void) {
+     vec2 size = mix(aLocalSize, aLocalSize.yx, aAxisSelect);
+     vStyle.x = aStyle;
+ 
+-    switch (vStyle.x) {
+-        case LINE_STYLE_SOLID: {
+-            break;
+-        }
+-        case LINE_STYLE_DASHED: {
+-            vParams = vec4(size.x,          // period
++    int sw1_cslinedecoration = vStyle.x;
++    if (sw1_cslinedecoration == LINE_STYLE_SOLID) {
++    } else if (sw1_cslinedecoration == LINE_STYLE_DASHED) {
++        vParams = vec4(size.x,          // period
+                            0.5 * size.x,    // dash length
+                            0.0,
+                            0.0);
+-            break;
+-        }
+-        case LINE_STYLE_DOTTED: {
+-            float diameter = size.y;
++    } else if (sw1_cslinedecoration == LINE_STYLE_DOTTED) {
++        float diameter = size.y;
+             float period = diameter * 2.0;
+             float center_line = 0.5 * size.y;
+             vParams = vec4(period,
+                            diameter / 2.0, // radius
+                            center_line,
+                            0.0);
+-            break;
+-        }
+-        case LINE_STYLE_WAVY: {
+-            // This logic copied from gecko to get the same results
++    } else if (sw1_cslinedecoration == LINE_STYLE_WAVY) {
++        // This logic copied from gecko to get the same results
+             float line_thickness = max(aWavyLineThickness, 1.0);
+             // Difference in height between peaks and troughs
+             // (and since slopes are 45 degrees, the length of each slope)
+@@ -78,10 +72,8 @@ void main(void) {
+                            slope_length,
+                            flat_length,
+                            size.y);
+-            break;
+-        }
+-        default:
+-            vParams = vec4(0.0);
++    } else {
++        vParams = vec4(0.0);
+     }
+ 
+     vLocalPos = mix(aPosition.xy, aPosition.yx, aAxisSelect) * size;
+@@ -100,24 +92,18 @@ void main(void) {
+     float aa_range = compute_aa_range(pos);
+     float alpha = 1.0;
+ 
+-    switch (vStyle.x) {
+-        case LINE_STYLE_SOLID: {
+-            break;
+-        }
+-        case LINE_STYLE_DASHED: {
+-            // Calculate dash alpha (on/off) based on dash length
++    int sw0_cslinedecoration = vStyle.x;
++    if (sw0_cslinedecoration == LINE_STYLE_SOLID) {
++    } else if (sw0_cslinedecoration == LINE_STYLE_DASHED) {
++        // Calculate dash alpha (on/off) based on dash length
+             alpha = step(floor(pos.x + 0.5), vParams.y);
+-            break;
+-        }
+-        case LINE_STYLE_DOTTED: {
+-            // Get the dot alpha
++    } else if (sw0_cslinedecoration == LINE_STYLE_DOTTED) {
++        // Get the dot alpha
+             vec2 dot_relative_pos = pos - vParams.yz;
+             float dot_distance = length(dot_relative_pos) - vParams.y;
+             alpha = distance_aa(aa_range, dot_distance);
+-            break;
+-        }
+-        case LINE_STYLE_WAVY: {
+-            float half_line_thickness = vParams.x;
++    } else if (sw0_cslinedecoration == LINE_STYLE_WAVY) {
++        float half_line_thickness = vParams.x;
+             float slope_length = vParams.y;
+             float flat_length = vParams.z;
+             float vertical_bounds = vParams.w;
+@@ -154,10 +140,6 @@ void main(void) {
+             if (half_line_thickness <= 1.0) {
+                 alpha = 1.0 - step(alpha, MAGIC_WAVY_LINE_AA_SNAP);
+             }
+-
+-            break;
+-        }
+-        default: break;
+     }
+ 
+     oFragColor = vec4(alpha);
+diff --git a/gfx/wr/webrender/res/cs_scale.glsl b/gfx/wr/webrender/res/cs_scale.glsl
+index c7fabf5e59..08d11e7928 100644
+--- a/gfx/wr/webrender/res/cs_scale.glsl
++++ b/gfx/wr/webrender/res/cs_scale.glsl
+@@ -40,7 +40,7 @@ void main(void) {
+ #elif defined(WR_FEATURE_TEXTURE_EXTERNAL_ESSL1)
+         vec2 texture_size = uTextureSize;
+ #else
+-        vec2 texture_size = vec2(TEX_SIZE(sColor0));
++        vec2 texture_size = vec2(TEX_SIZE0);
+ #endif
+         vUvRect /= texture_size.xyxy;
+         vUv /= texture_size;
+diff --git a/gfx/wr/webrender/res/cs_svg_filter_node.glsl b/gfx/wr/webrender/res/cs_svg_filter_node.glsl
+index 5db85e1729..e95a3bc9b2 100644
+--- a/gfx/wr/webrender/res/cs_svg_filter_node.glsl
++++ b/gfx/wr/webrender/res/cs_svg_filter_node.glsl
+@@ -209,7 +209,7 @@ void main(void) {
+ 
+     RectWithEndpoint input_1_task;
+     if (input_count > 0) {
+-        vec2 texture_size = vec2(TEX_SIZE(sColor0).xy);
++        vec2 texture_size = vec2(TEX_SIZE0.xy);
+         input_1_task = fetch_render_task_rect(aFilterInput1TaskAddress);
+         vInput1UvRect = compute_uv_rect(input_1_task, texture_size);
+         vInput1Uv = compute_uv(input_1_task, aFilterInput1ContentScaleAndOffset, aFilterTargetRect.zw - aFilterTargetRect.xy, texture_size);
+@@ -217,7 +217,7 @@ void main(void) {
+ 
+     RectWithEndpoint input_2_task;
+     if (input_count > 1) {
+-        vec2 texture_size = vec2(TEX_SIZE(sColor1).xy);
++        vec2 texture_size = vec2(TEX_SIZE1.xy);
+         input_2_task = fetch_render_task_rect(aFilterInput2TaskAddress);
+         vInput2UvRect = compute_uv_rect(input_2_task, texture_size);
+         vInput2Uv = compute_uv(input_2_task, aFilterInput2ContentScaleAndOffset, aFilterTargetRect.zw - aFilterTargetRect.xy, texture_size);
+diff --git a/gfx/wr/webrender/res/dithering.glsl b/gfx/wr/webrender/res/dithering.glsl
+index 3b797baca2..371bab468b 100644
+--- a/gfx/wr/webrender/res/dithering.glsl
++++ b/gfx/wr/webrender/res/dithering.glsl
+@@ -12,7 +12,8 @@ uniform sampler2D sDither;
+ vec4 dither(vec4 color) {
+     const int matrix_mask = 7;
+ 
+-    ivec2 pos = ivec2(gl_FragCoord.xy) & ivec2(matrix_mask);
++    // Per component: old Adreno 3xx drivers have no "&" for vectors.
++    ivec2 pos = ivec2(int(gl_FragCoord.x) & matrix_mask, int(gl_FragCoord.y) & matrix_mask);
+     float noise_normalized = texelFetch(sDither, pos, 0).r * 255.0 / 64.0;
+     // Center the range around zero and scale it down by some amount to
+     // avoid hardware-specific rounding differences.
+diff --git a/gfx/wr/webrender/res/prim_shared.glsl b/gfx/wr/webrender/res/prim_shared.glsl
+index 2cbea3643b..f009d36216 100644
+--- a/gfx/wr/webrender/res/prim_shared.glsl
++++ b/gfx/wr/webrender/res/prim_shared.glsl
+@@ -225,21 +225,16 @@ float do_clip() {
+     // so no clipping is required here.
+     return 1.0;
+ #else
+-    // check for the dummy bounds, which are given to the opaque objects
+-    if (vClipMaskUvBounds.xy == vClipMaskUvBounds.zw) {
+-        return 1.0;
+-    }
+     // anything outside of the mask is considered transparent
+     //Note: we assume gl_FragCoord.w == interpolated(1 / vClipMaskUv.w)
+     vec2 mask_uv = vClipMaskUv * gl_FragCoord.w;
+-    bvec2 left = lessThanEqual(vClipMaskUvBounds.xy, mask_uv); // inclusive
+-    bvec2 right = greaterThan(vClipMaskUvBounds.zw, mask_uv); // non-inclusive
+-    // bail out if the pixel is outside the valid bounds
+-    if (!all(bvec4(left, right))) {
+-        return 0.0;
+-    }
+-    // finally, the slow path - fetch the mask value from an image
+-    return texelFetch(sClipMask, ivec2(mask_uv), 0).r;
++    // Check the bounds with arithmetic and fetch unconditionally: the Adreno 3xx
++    // compiler always yields 0 when the fetch depends on a boolean.
++    vec2 lo = step(vClipMaskUvBounds.xy, mask_uv);
++    vec2 hi = step(mask_uv, vClipMaskUvBounds.zw);
++    float mask = texelFetch(sClipMask, ivec2(mask_uv), 0).r * lo.x * lo.y * hi.x * hi.y;
++    // Equal bounds mean the primitive has no clip mask.
++    return vClipMaskUvBounds.xy == vClipMaskUvBounds.zw ? 1.0 : mask;
+ #endif
+ }
+ 
+diff --git a/gfx/wr/webrender/res/ps_quad.glsl b/gfx/wr/webrender/res/ps_quad.glsl
+index a140e3cc1b..34769c1b08 100644
+--- a/gfx/wr/webrender/res/ps_quad.glsl
++++ b/gfx/wr/webrender/res/ps_quad.glsl
+@@ -48,11 +48,12 @@
+ 
+ #include shared,rect,transform,render_task,gpu_buffer
+ 
+-flat varying mediump vec4 v_color;
++// All flat varyings are highp here: old Adreno 3xx drivers mix up their values when precisions differ.
++flat varying highp vec4 v_color;
+ // z: is_mask
+ // w: has edge flags
+ // x,y are avaible for patterns to use.
+-flat varying lowp ivec4 v_flags;
++flat varying highp ivec4 v_flags;
+ #define v_flags_is_mask v_flags.z
+ #define v_flags_has_edge_mask v_flags.w
+ 
+@@ -305,9 +306,9 @@ PrimitiveInfo quad_primive_info(void) {
+     float aa_right  = (qi.edge_flags & EDGE_AA_RIGHT)  != 0 ? 1.0 : 0.0;
+     float aa_bottom = (qi.edge_flags & EDGE_AA_BOTTOM) != 0 ? 1.0 : 0.0;
+ 
+-    switch (qi.part_index) {
+-        case PART_LEFT:
+-            local_coverage_rect.p1.x = local_coverage_rect.p0.x + AA_PIXEL_RADIUS;
++    int sw0_psquad = qi.part_index;
++    if (sw0_psquad == PART_LEFT) {
++        local_coverage_rect.p1.x = local_coverage_rect.p0.x + AA_PIXEL_RADIUS;
+ #ifdef SWGL_ANTIALIAS
+             // The strip covers the full height of the primitive, so its top
+             // and bottom rows lie on the primitive's top and bottom edges.
+@@ -317,9 +318,8 @@ PrimitiveInfo quad_primive_info(void) {
+             local_coverage_rect.p0.y -= aa_top * AA_PIXEL_RADIUS;
+             local_coverage_rect.p1.y += aa_bottom * AA_PIXEL_RADIUS;
+ #endif
+-            break;
+-        case PART_TOP:
+-            local_coverage_rect.p0.x += aa_left * AA_PIXEL_RADIUS;
++    } else if (sw0_psquad == PART_TOP) {
++        local_coverage_rect.p0.x += aa_left * AA_PIXEL_RADIUS;
+             local_coverage_rect.p1.x -= aa_right * AA_PIXEL_RADIUS;
+             local_coverage_rect.p1.y = local_coverage_rect.p0.y + AA_PIXEL_RADIUS;
+ #ifdef SWGL_ANTIALIAS
+@@ -327,9 +327,8 @@ PrimitiveInfo quad_primive_info(void) {
+ #else
+             local_coverage_rect.p0.y -= AA_PIXEL_RADIUS;
+ #endif
+-            break;
+-        case PART_RIGHT:
+-            local_coverage_rect.p0.x = local_coverage_rect.p1.x - AA_PIXEL_RADIUS;
++    } else if (sw0_psquad == PART_RIGHT) {
++        local_coverage_rect.p0.x = local_coverage_rect.p1.x - AA_PIXEL_RADIUS;
+ #ifdef SWGL_ANTIALIAS
+             // The strip covers the full height of the primitive, so its top
+             // and bottom rows lie on the primitive's top and bottom edges.
+@@ -339,9 +338,8 @@ PrimitiveInfo quad_primive_info(void) {
+             local_coverage_rect.p0.y -= aa_top * AA_PIXEL_RADIUS;
+             local_coverage_rect.p1.y += aa_bottom * AA_PIXEL_RADIUS;
+ #endif
+-            break;
+-        case PART_BOTTOM:
+-            local_coverage_rect.p0.x += aa_left * AA_PIXEL_RADIUS;
++    } else if (sw0_psquad == PART_BOTTOM) {
++        local_coverage_rect.p0.x += aa_left * AA_PIXEL_RADIUS;
+             local_coverage_rect.p1.x -= aa_right * AA_PIXEL_RADIUS;
+             local_coverage_rect.p0.y = local_coverage_rect.p1.y - AA_PIXEL_RADIUS;
+ #ifdef SWGL_ANTIALIAS
+@@ -349,16 +347,13 @@ PrimitiveInfo quad_primive_info(void) {
+ #else
+             local_coverage_rect.p1.y += AA_PIXEL_RADIUS;
+ #endif
+-            break;
+-        case PART_CENTER:
+-            local_coverage_rect.p0.x += aa_left * AA_PIXEL_RADIUS;
++    } else if (sw0_psquad == PART_CENTER) {
++        local_coverage_rect.p0.x += aa_left * AA_PIXEL_RADIUS;
+             local_coverage_rect.p1.x -= aa_right * AA_PIXEL_RADIUS;
+             local_coverage_rect.p0.y += aa_top * AA_PIXEL_RADIUS;
+             local_coverage_rect.p1.y -= aa_bottom * AA_PIXEL_RADIUS;
+-            break;
+-        case PART_ALL:
+-        default:
+-#ifdef SWGL_ANTIALIAS
++    } else {
++        #ifdef SWGL_ANTIALIAS
+             swgl_antiAlias(qi.edge_flags);
+ #else
+             local_coverage_rect.p0.x -= aa_left * AA_PIXEL_RADIUS;
+@@ -366,7 +361,6 @@ PrimitiveInfo quad_primive_info(void) {
+             local_coverage_rect.p0.y -= aa_top * AA_PIXEL_RADIUS;
+             local_coverage_rect.p1.y += aa_bottom * AA_PIXEL_RADIUS;
+ #endif
+-            break;
+     }
+ 
+     vec2 local_pos = mix(local_coverage_rect.p0, local_coverage_rect.p1, aPosition);
+diff --git a/gfx/wr/webrender/res/ps_quad_backdrop.glsl b/gfx/wr/webrender/res/ps_quad_backdrop.glsl
+index 9a60d97b42..eb3ac4685a 100644
+--- a/gfx/wr/webrender/res/ps_quad_backdrop.glsl
++++ b/gfx/wr/webrender/res/ps_quad_backdrop.glsl
+@@ -44,7 +44,7 @@ void pattern_vertex(PrimitiveInfo info) {
+     RectWithEndpoint uv_rect = info.segment.uv_rect;
+     vec2 uv = mix(uv_rect.p0, uv_rect.p1, screen_uv);
+ 
+-    vec2 texture_size = vec2(TEX_SIZE(sColor0));
++    vec2 texture_size = vec2(TEX_SIZE0);
+     v_uv = uv / texture_size;
+     v_uv_bounds = vec4(uv_rect.p0 + vec2(0.5), uv_rect.p1 - vec2(0.5)) / texture_size.xyxy;
+ 
+diff --git a/gfx/wr/webrender/res/ps_quad_blend.glsl b/gfx/wr/webrender/res/ps_quad_blend.glsl
+index 6ec8676861..f0afb1dad0 100644
+--- a/gfx/wr/webrender/res/ps_quad_blend.glsl
++++ b/gfx/wr/webrender/res/ps_quad_blend.glsl
+@@ -11,16 +11,16 @@ flat varying highp ivec2 v_op_table_address_vec;
+ #define v_table_address v_op_table_address_vec.y
+ 
+ // Single scalar packed into a vec2 to work around a driver bug.
+-flat varying mediump vec2 v_amount;
++flat varying highp vec2 v_amount;
+ 
+ // Color matrix and offset for matrix-based filters (grayscale, hue-rotate,
+ // saturate, sepia, color-matrix).
+ flat varying highp mat4 v_color_mat;
+-flat varying mediump vec4 v_color_offset;
++flat varying highp vec4 v_color_offset;
+ 
+ // The component-transfer function to use for each channel, stored as floats
+ // rather than in an ivec4 to work around driver bugs with integer varyings.
+-flat varying mediump vec4 v_funcs;
++flat varying highp vec4 v_funcs;
+ 
+ #ifdef WR_VERTEX_SHADER
+ 
+diff --git a/gfx/wr/webrender/res/ps_quad_box_shadow.glsl b/gfx/wr/webrender/res/ps_quad_box_shadow.glsl
+index 73514b7c4e..ae9ce6578f 100644
+--- a/gfx/wr/webrender/res/ps_quad_box_shadow.glsl
++++ b/gfx/wr/webrender/res/ps_quad_box_shadow.glsl
+@@ -91,7 +91,7 @@ void pattern_vertex(PrimitiveInfo info) {
+     // inside the entry; using it keeps the mapping stable to sub-texel precision as
+     // the blur animates (bug 2002194).
+     vec2 content_device_size = data5.xy;
+-    vec2 texture_size = vec2(TEX_SIZE(sColor0));
++    vec2 texture_size = vec2(TEX_SIZE0);
+     vec2 uv_p0 = info.segment.uv_rect.p0;
+     vec2 uv_p1 = uv_p0 + content_device_size;
+     v_uv_rect = vec4(uv_p0, uv_p1) / texture_size.xyxy;
+diff --git a/gfx/wr/webrender/res/ps_quad_gradient.glsl b/gfx/wr/webrender/res/ps_quad_gradient.glsl
+index e056c01029..9b9dc0537a 100644
+--- a/gfx/wr/webrender/res/ps_quad_gradient.glsl
++++ b/gfx/wr/webrender/res/ps_quad_gradient.glsl
+@@ -22,11 +22,11 @@ varying highp vec4 v_interpolated_data;
+ flat varying highp vec4 v_flat_data;
+ // The first four stop offsets provided to the fragment shader to reduce the
+ // number of gpu buffer reads in the common case.
+-flat varying mediump vec4 v_stop_offsets;
++flat varying highp vec4 v_stop_offsets;
+ // Two color stops provided via varyings, only used in the fast path with only
+ // two color stops.
+-flat varying mediump vec4 v_color0;
+-flat varying mediump vec4 v_color1;
++flat varying highp vec4 v_color0;
++flat varying highp vec4 v_color1;
+ 
+ // v_flat_data.w is 1.0 if the stop colors are not premultiplied and must be
+ // premultiplied after interpolation, 0.0 otherwise.
+@@ -109,25 +109,17 @@ void pattern_vertex(PrimitiveInfo info) {
+     vec4[3] gradient = fetch_from_gpu_buffer_3f(address);
+     ivec4 header = decode_gradient_header(address + 2, gradient[2]);
+ 
+-    switch (header.x) {
+-        case GRADIENT_KIND_LINEAR: {
+-            linear_gradient_vertex(info.local_pos, gradient[0]);
+-            break;
+-        }
+-        case GRADIENT_KIND_RADIAL: {
+-            radial_gradient_vertex(info.local_pos, gradient[0], gradient[1]);
+-            break;
+-        }
+-        case GRADIENT_KIND_CONIC: {
+-            conic_gradient_vertex(info.local_pos, gradient[0], gradient[1]);
+-            break;
+-        }
+-        default: {
+-            // This should be dead code.
++    int sw1_psquadgradient = header.x;
++    if (sw1_psquadgradient == GRADIENT_KIND_LINEAR) {
++        linear_gradient_vertex(info.local_pos, gradient[0]);
++    } else if (sw1_psquadgradient == GRADIENT_KIND_RADIAL) {
++        radial_gradient_vertex(info.local_pos, gradient[0], gradient[1]);
++    } else if (sw1_psquadgradient == GRADIENT_KIND_CONIC) {
++        conic_gradient_vertex(info.local_pos, gradient[0], gradient[1]);
++    } else {
++        // This should be dead code.
+             v_interpolated_data = vec4(0.0);
+             v_flat_data = vec4(0.0);
+-            break;
+-        }
+     }
+ 
+     // Overwrites v_flat_data.w
+@@ -341,22 +333,13 @@ float conic_gradient_fragment() {
+ vec4 pattern_fragment(vec4 color) {
+ 
+     float offset = 0.0;
+-    switch (v_gradient_header.x) {
+-        case GRADIENT_KIND_LINEAR: {
+-            offset = linear_gradient_fragment();
+-            break;
+-        }
+-        case GRADIENT_KIND_RADIAL: {
+-            offset = radial_gradient_fragment();
+-            break;
+-        }
+-        case GRADIENT_KIND_CONIC: {
+-            offset = conic_gradient_fragment();
+-            break;
+-        }
+-        default: {
+-            break;
+-        }
++    int sw0_psquadgradient = v_gradient_header.x;
++    if (sw0_psquadgradient == GRADIENT_KIND_LINEAR) {
++        offset = linear_gradient_fragment();
++    } else if (sw0_psquadgradient == GRADIENT_KIND_RADIAL) {
++        offset = radial_gradient_fragment();
++    } else if (sw0_psquadgradient == GRADIENT_KIND_CONIC) {
++        offset = conic_gradient_fragment();
+     }
+ 
+     offset = apply_extend_mode(offset);
+diff --git a/gfx/wr/webrender/res/ps_quad_mix_blend.glsl b/gfx/wr/webrender/res/ps_quad_mix_blend.glsl
+index fef9098db0..48e8771f61 100644
+--- a/gfx/wr/webrender/res/ps_quad_mix_blend.glsl
++++ b/gfx/wr/webrender/res/ps_quad_mix_blend.glsl
+@@ -21,7 +21,7 @@ varying highp vec2 v_src_uv;
+ flat varying highp vec4 v_src_uv_bounds;
+ 
+ // mix-blend op. Packed in to a vector to work around bug 1630356.
+-flat varying mediump ivec2 v_op;
++flat varying highp ivec2 v_op;
+ 
+ #ifdef WR_VERTEX_SHADER
+ 
+@@ -42,8 +42,8 @@ void pattern_vertex(PrimitiveInfo info) {
+     RectWithEndpoint rect = info.pattern_rect;
+     vec2 f = (info.local_pos - rect.p0) / rect_size(rect);
+ 
+-    write_uv(f, info.segment.uv_rect, vec2(TEX_SIZE(sColor0)), v_backdrop_uv, v_backdrop_uv_bounds);
+-    write_uv(f, src_uv_rect, vec2(TEX_SIZE(sColor1)), v_src_uv, v_src_uv_bounds);
++    write_uv(f, info.segment.uv_rect, vec2(TEX_SIZE0), v_backdrop_uv, v_backdrop_uv_bounds);
++    write_uv(f, src_uv_rect, vec2(TEX_SIZE1), v_src_uv, v_src_uv_bounds);
+ }
+ 
+ #endif
+@@ -228,62 +228,44 @@ vec4 pattern_fragment(vec4 base_color) {
+     // gets optimized away by glslopt. Adding a bitwise AND prevents that.
+     // See bug 1726755.
+     // default: default: to appease angle_shader_validation
+-    switch (v_op.x & 0xFF) {
+-        case MIX_BLEND_MULTIPLY:
+-            result.rgb = multiply(cb.rgb, cs.rgb);
+-            break;
+-        case MIX_BLEND_OVERLAY:
+-            // Overlay is inverse of hard_light
++    int sw0_psquadmixblend = v_op.x & 0xFF;
++    if (sw0_psquadmixblend == MIX_BLEND_MULTIPLY) {
++        result.rgb = multiply(cb.rgb, cs.rgb);
++    } else if (sw0_psquadmixblend == MIX_BLEND_OVERLAY) {
++        // Overlay is inverse of hard_light
+             result.rgb = hard_light(cs.rgb, cb.rgb);
+-            break;
+-        case MIX_BLEND_DARKEN:
+-            result.rgb = min(cs.rgb, cb.rgb);
+-            break;
+-        case MIX_BLEND_LIGHTEN:
+-            result.rgb = max(cs.rgb, cb.rgb);
+-            break;
+-        case MIX_BLEND_COLOR_DODGE:
+-            result.r = color_dodge(cb.r, cs.r);
++    } else if (sw0_psquadmixblend == MIX_BLEND_DARKEN) {
++        result.rgb = min(cs.rgb, cb.rgb);
++    } else if (sw0_psquadmixblend == MIX_BLEND_LIGHTEN) {
++        result.rgb = max(cs.rgb, cb.rgb);
++    } else if (sw0_psquadmixblend == MIX_BLEND_COLOR_DODGE) {
++        result.r = color_dodge(cb.r, cs.r);
+             result.g = color_dodge(cb.g, cs.g);
+             result.b = color_dodge(cb.b, cs.b);
+-            break;
+-        case MIX_BLEND_COLOR_BURN:
+-            result.r = color_burn(cb.r, cs.r);
++    } else if (sw0_psquadmixblend == MIX_BLEND_COLOR_BURN) {
++        result.r = color_burn(cb.r, cs.r);
+             result.g = color_burn(cb.g, cs.g);
+             result.b = color_burn(cb.b, cs.b);
+-            break;
+-        case MIX_BLEND_HARD_LIGHT:
+-            result.rgb = hard_light(cb.rgb, cs.rgb);
+-            break;
+-        case MIX_BLEND_SOFT_LIGHT:
+-            result.r = soft_light(cb.r, cs.r);
++    } else if (sw0_psquadmixblend == MIX_BLEND_HARD_LIGHT) {
++        result.rgb = hard_light(cb.rgb, cs.rgb);
++    } else if (sw0_psquadmixblend == MIX_BLEND_SOFT_LIGHT) {
++        result.r = soft_light(cb.r, cs.r);
+             result.g = soft_light(cb.g, cs.g);
+             result.b = soft_light(cb.b, cs.b);
+-            break;
+-        case MIX_BLEND_DIFFERENCE:
+-            result.rgb = difference(cb.rgb, cs.rgb);
+-            break;
+-        case MIX_BLEND_HUE:
+-            result.rgb = hue(cb.rgb, cs.rgb);
+-            break;
+-        case MIX_BLEND_SAUTURATION:
+-            result.rgb = saturation(cb.rgb, cs.rgb);
+-            break;
+-        case MIX_BLEND_COLOR:
+-            result.rgb = set_lum(cs.rgb, lum(cb.rgb));
+-            break;
+-        case MIX_BLEND_lumINOSITY:
+-            result.rgb = luminosity(cb.rgb, cs.rgb);
+-            break;
+-        case MIX_BLEND_SCREEN:
+-        case MIX_BLEND_EXCLUSION:
+-        case MIX_BLEND_PLUS_LIGHTER:
+-            // This should be unreachable, since we implement
++    } else if (sw0_psquadmixblend == MIX_BLEND_DIFFERENCE) {
++        result.rgb = difference(cb.rgb, cs.rgb);
++    } else if (sw0_psquadmixblend == MIX_BLEND_HUE) {
++        result.rgb = hue(cb.rgb, cs.rgb);
++    } else if (sw0_psquadmixblend == MIX_BLEND_SAUTURATION) {
++        result.rgb = saturation(cb.rgb, cs.rgb);
++    } else if (sw0_psquadmixblend == MIX_BLEND_COLOR) {
++        result.rgb = set_lum(cs.rgb, lum(cb.rgb));
++    } else if (sw0_psquadmixblend == MIX_BLEND_lumINOSITY) {
++        result.rgb = luminosity(cb.rgb, cs.rgb);
++    } else if (sw0_psquadmixblend == MIX_BLEND_SCREEN || sw0_psquadmixblend == MIX_BLEND_EXCLUSION || sw0_psquadmixblend == MIX_BLEND_PLUS_LIGHTER) {
++        // This should be unreachable, since we implement
+             // MixBlendMode::screen, MixBlendMode::exclusion and
+             // MixBlendMode::PlusLighter using glBlendFuncseparate.
+-            break;
+-        default:
+-            break;
+     }
+ 
+     result.rgb = (1.0 - cb.a) * cs.rgb + cb.a * result.rgb;
+diff --git a/gfx/wr/webrender/res/ps_quad_repeat.glsl b/gfx/wr/webrender/res/ps_quad_repeat.glsl
+index c611a2309d..b34824c72c 100644
+--- a/gfx/wr/webrender/res/ps_quad_repeat.glsl
++++ b/gfx/wr/webrender/res/ps_quad_repeat.glsl
+@@ -55,7 +55,7 @@ void pattern_vertex(PrimitiveInfo info) {
+     // Normalized relative to the source uv bounds.
+     v_uv = uv_px / (max_uv - min_uv);
+ 
+-    vec2 inv_texture_size = vec2(1.0) / vec2(TEX_SIZE(sColor0));
++    vec2 inv_texture_size = vec2(1.0) / vec2(TEX_SIZE0);
+ 
+     // In normalized texel coordinates.
+     v_uv_sample_bounds = vec4(
+diff --git a/gfx/wr/webrender/res/ps_quad_yuv.glsl b/gfx/wr/webrender/res/ps_quad_yuv.glsl
+index a20d30d532..441146e665 100644
+--- a/gfx/wr/webrender/res/ps_quad_yuv.glsl
++++ b/gfx/wr/webrender/res/ps_quad_yuv.glsl
+@@ -19,10 +19,10 @@ flat varying YUV_PRECISION vec3 vYcbcrBias;
+ flat varying YUV_PRECISION mat3 vRgbFromDebiasedYcbcr;
+ 
+ // YUV format. Packed in to vector to work around bug 1630356.
+-flat varying mediump ivec2 vFormat;
++flat varying highp ivec2 vFormat;
+ 
+ #ifdef SWGL_DRAW_SPAN
+-flat varying mediump int vRescaleFactor;
++flat varying highp int vRescaleFactor;
+ #endif
+ 
+ #ifdef WR_VERTEX_SHADER
+@@ -77,14 +77,14 @@ void pattern_vertex(PrimitiveInfo info) {
+ 
+     // The additional test for 99 works around a gen6 shader compiler bug: 1708937
+     if (vFormat.x == YUV_FORMAT_PLANAR || vFormat.x == 99) {
+-        write_uv_rect(uv_rect_y.p0, uv_rect_y.p1, f, TEX_SIZE_YUV(sColor0), vUv_Y, vUvBounds_Y);
+-        write_uv_rect(yuv.uv_rect_u.p0, yuv.uv_rect_u.p1, f, TEX_SIZE_YUV(sColor1), vUv_U, vUvBounds_U);
+-        write_uv_rect(yuv.uv_rect_v.p0, yuv.uv_rect_v.p1, f, TEX_SIZE_YUV(sColor2), vUv_V, vUvBounds_V);
++        write_uv_rect(uv_rect_y.p0, uv_rect_y.p1, f, TEX_SIZE_YUV(TEX_SIZE0), vUv_Y, vUvBounds_Y);
++        write_uv_rect(yuv.uv_rect_u.p0, yuv.uv_rect_u.p1, f, TEX_SIZE_YUV(TEX_SIZE1), vUv_U, vUvBounds_U);
++        write_uv_rect(yuv.uv_rect_v.p0, yuv.uv_rect_v.p1, f, TEX_SIZE_YUV(TEX_SIZE2), vUv_V, vUvBounds_V);
+     } else if (yuv_format_is_biplanar(vFormat.x)) {
+-        write_uv_rect(uv_rect_y.p0, uv_rect_y.p1, f, TEX_SIZE_YUV(sColor0), vUv_Y, vUvBounds_Y);
+-        write_uv_rect(yuv.uv_rect_u.p0, yuv.uv_rect_u.p1, f, TEX_SIZE_YUV(sColor1), vUv_U, vUvBounds_U);
++        write_uv_rect(uv_rect_y.p0, uv_rect_y.p1, f, TEX_SIZE_YUV(TEX_SIZE0), vUv_Y, vUvBounds_Y);
++        write_uv_rect(yuv.uv_rect_u.p0, yuv.uv_rect_u.p1, f, TEX_SIZE_YUV(TEX_SIZE1), vUv_U, vUvBounds_U);
+     } else if (vFormat.x == YUV_FORMAT_INTERLEAVED) {
+-        write_uv_rect(uv_rect_y.p0, uv_rect_y.p1, f, TEX_SIZE_YUV(sColor0), vUv_Y, vUvBounds_Y);
++        write_uv_rect(uv_rect_y.p0, uv_rect_y.p1, f, TEX_SIZE_YUV(TEX_SIZE0), vUv_Y, vUvBounds_Y);
+     }
+ }
+ 
+diff --git a/gfx/wr/webrender/res/ps_split_composite.glsl b/gfx/wr/webrender/res/ps_split_composite.glsl
+index 19ae951b96..1a179fcd98 100644
+--- a/gfx/wr/webrender/res/ps_split_composite.glsl
++++ b/gfx/wr/webrender/res/ps_split_composite.glsl
+@@ -89,7 +89,7 @@ void main(void) {
+ 
+     gl_Position = uTransform * final_pos;
+ 
+-    vec2 texture_size = vec2(TEX_SIZE(sColor0));
++    vec2 texture_size = vec2(TEX_SIZE0);
+     vec2 uv0 = res.uv_rect.p0;
+     vec2 uv1 = res.uv_rect.p1;
+ 
+diff --git a/gfx/wr/webrender/res/ps_text_run.glsl b/gfx/wr/webrender/res/ps_text_run.glsl
+index 05dc7058b5..b9cbafaedc 100644
+--- a/gfx/wr/webrender/res/ps_text_run.glsl
++++ b/gfx/wr/webrender/res/ps_text_run.glsl
+@@ -230,13 +230,12 @@ void main() {
+ 
+     write_clip(vi.raster_pos, clip_area, task);
+ 
+-    switch (color_mode) {
+-        case COLOR_MODE_ALPHA:
+-            v_mask_swizzle = vec3(0.0, 1.0, 1.0);
++    int sw0_pstextrun = color_mode;
++    if (sw0_pstextrun == COLOR_MODE_ALPHA) {
++        v_mask_swizzle = vec3(0.0, 1.0, 1.0);
+             v_color = text.color;
+-            break;
+-        case COLOR_MODE_BITMAP_SHADOW:
+-            #ifdef SWGL_BLEND
++    } else if (sw0_pstextrun == COLOR_MODE_BITMAP_SHADOW) {
++        #ifdef SWGL_BLEND
+                 swgl_blendDropShadow(text.color);
+                 v_mask_swizzle = vec3(1.0, 0.0, 0.0);
+                 v_color = vec4(1.0);
+@@ -244,13 +243,11 @@ void main() {
+                 v_mask_swizzle = vec3(0.0, 1.0, 0.0);
+                 v_color = text.color;
+             #endif
+-            break;
+-        case COLOR_MODE_COLOR_BITMAP:
+-            v_mask_swizzle = vec3(1.0, 0.0, 0.0);
++    } else if (sw0_pstextrun == COLOR_MODE_COLOR_BITMAP) {
++        v_mask_swizzle = vec3(1.0, 0.0, 0.0);
+             v_color = vec4(text.color.a);
+-            break;
+-        case COLOR_MODE_SUBPX_DUAL_SOURCE:
+-            #ifdef SWGL_BLEND
++    } else if (sw0_pstextrun == COLOR_MODE_SUBPX_DUAL_SOURCE) {
++        #ifdef SWGL_BLEND
+                 swgl_blendSubpixelText(text.color);
+                 v_mask_swizzle = vec3(1.0, 0.0, 0.0);
+                 v_color = vec4(1.0);
+@@ -258,13 +255,12 @@ void main() {
+                 v_mask_swizzle = vec3(text.color.a, 0.0, 0.0);
+                 v_color = text.color;
+             #endif
+-            break;
+-        default:
+-            v_mask_swizzle = vec3(0.0, 0.0, 0.0);
++    } else {
++        v_mask_swizzle = vec3(0.0, 0.0, 0.0);
+             v_color = vec4(1.0);
+     }
+ 
+-    vec2 texture_size = vec2(TEX_SIZE(sColor0));
++    vec2 texture_size = vec2(TEX_SIZE0);
+     vec2 st0 = res.uv_rect.xy / texture_size;
+     vec2 st1 = res.uv_rect.zw / texture_size;
+ 
+diff --git a/gfx/wr/webrender/res/sample_color0.glsl b/gfx/wr/webrender/res/sample_color0.glsl
+index ab6352b35e..8d55c6a73a 100644
+--- a/gfx/wr/webrender/res/sample_color0.glsl
++++ b/gfx/wr/webrender/res/sample_color0.glsl
+@@ -21,7 +21,7 @@ void vs_init_sample_color0(vec2 sample_pos, RectWithEndpoint uv_rect) {
+ #ifdef WR_FEATURE_TEXTURE_RECT
+     vec2 texture_size = vec2(1.0);
+ #else
+-    vec2 texture_size = vec2(TEX_SIZE(sColor0));
++    vec2 texture_size = vec2(TEX_SIZE0);
+ #endif
+ 
+     v_uv0 = uv / texture_size;
+diff --git a/gfx/wr/webrender/res/shared.glsl b/gfx/wr/webrender/res/shared.glsl
+index 933287443f..1642c89da3 100644
+--- a/gfx/wr/webrender/res/shared.glsl
++++ b/gfx/wr/webrender/res/shared.glsl
+@@ -53,6 +53,21 @@ uniform bool u_mali_workaround_dummy;
+ #define TEX_SIZE(sampler) textureSize(sampler, 0)
+ #endif
+ 
++// textureSize() in a vertex shader makes the shader compiler of old Adreno 3xx drivers call exit(),
++// so on Android the device passes the sizes (see Device::update_color_sizes).
++#if defined(PLATFORM_ANDROID) && !defined(SWGL) && defined(WR_VERTEX_SHADER) && !defined(WR_FEATURE_TEXTURE_EXTERNAL) && !defined(WR_FEATURE_TEXTURE_EXTERNAL_BT709) && !defined(WR_FEATURE_TEXTURE_EXTERNAL_ESSL1)
++uniform vec2 uColorSize0;
++uniform vec2 uColorSize1;
++uniform vec2 uColorSize2;
++#define TEX_SIZE0 ivec2(uColorSize0)
++#define TEX_SIZE1 ivec2(uColorSize1)
++#define TEX_SIZE2 ivec2(uColorSize2)
++#else
++#define TEX_SIZE0 TEX_SIZE(sColor0)
++#define TEX_SIZE1 TEX_SIZE(sColor1)
++#define TEX_SIZE2 TEX_SIZE(sColor2)
++#endif
++
+ // Keep these in sync with the corresponding constants in gpu_types.rs
+ // Specifies that the UV coordinates supplied to certain shaders are normalized.
+ #define UV_TYPE_NORMALIZED 0
+diff --git a/gfx/wr/webrender/res/yuv.glsl b/gfx/wr/webrender/res/yuv.glsl
+index 2d4bbe3611..0006fc2693 100644
+--- a/gfx/wr/webrender/res/yuv.glsl
++++ b/gfx/wr/webrender/res/yuv.glsl
+@@ -22,9 +22,9 @@ bool yuv_format_is_biplanar(int format) {
+ #ifdef WR_VERTEX_SHADER
+ 
+ #ifdef WR_FEATURE_TEXTURE_RECT
+-    #define TEX_SIZE_YUV(sampler) vec2(1.0)
++    #define TEX_SIZE_YUV(size) vec2(1.0)
+ #else
+-    #define TEX_SIZE_YUV(sampler) vec2(TEX_SIZE(sampler).xy)
++    #define TEX_SIZE_YUV(size) vec2(size)
+ #endif
+ 
+ // `YuvRangedColorSpace`
+@@ -95,8 +95,9 @@ vec4 yuv_channel_zero_one_identity(int bit_depth, float channel_max) {
+ 
+ vec4 yuv_channel_zero_one_narrow_range(int bit_depth, float channel_max) {
+     // Note: 512/1023 != 128/255
+-    ivec4 zero_one_ints = ivec4(16, 128, 235, 240) << (bit_depth - 8);
+-    return vec4(zero_one_ints) / channel_max;
++    // Not "ivec4 << int": old Adreno 3xx drivers reject it.
++    vec4 zero_one_ints = vec4(16.0, 128.0, 235.0, 240.0) * float(1 << (bit_depth - 8));
++    return zero_one_ints / channel_max;
+ }
+ 
+ vec4 yuv_channel_zero_one_full_range(int bit_depth, float channel_max) {
+diff --git a/gfx/wr/webrender/src/device/gl.rs b/gfx/wr/webrender/src/device/gl.rs
+index 84597e0eeb..89b416cd8b 100644
+--- a/gfx/wr/webrender/src/device/gl.rs
++++ b/gfx/wr/webrender/src/device/gl.rs
+@@ -363,6 +363,95 @@ impl FBOId {
+ #[derive(PartialEq, Eq, Hash, Debug, Copy, Clone)]
+ pub struct RBOId(gl::GLuint);
+ 
++/// Rewrites an optimized shader so that every varying is a highp vec4.
++///
++/// The Adreno 3xx driver assigns wrong registers when varyings of different
++/// sizes, precisions or interpolation are mixed, and primitives then come out
++/// with garbage coordinates and colors. The original names become globals which
++/// are copied to or from the vec4 varyings in `main`.
++///
++/// Relies on the regular formatting of the glslopt output. Returns `None` if the
++/// source doesn't look like that.
++fn widen_varyings(source: &str, is_vertex: bool) -> Option<String> {
++    const MAIN: &str = "void main ()\n{";
++    const SWIZZLE: [&str; 5] = ["", ".x", ".xy", ".xyz", ""];
++    const PADDING: [&str; 5] = ["", ", 0.0, 0.0, 0.0", ", 0.0, 0.0", ", 0.0", ""];
++
++    let main_start = source.find(MAIN)?;
++    let direction = if is_vertex { "out" } else { "in" };
++    let mut out = String::with_capacity(source.len() + 2048);
++    let mut load = String::new();
++    let mut store = String::new();
++
++    for line in source[.. main_start].lines() {
++        let (flat, decl) = match line.strip_prefix("flat ") {
++            Some(rest) => ("flat ", rest),
++            None => ("", line),
++        };
++        let words: Vec<&str> = decl.trim_end_matches(';').split(' ').collect();
++        let is_varying = words.len() == 4
++            && words[0] == direction
++            && matches!(words[1], "highp" | "mediump" | "lowp")
++            // The only non-varying output is the fragment color, and that is
++            // never matched because `direction` is "in" for fragment shaders.
++            && decl.ends_with(';');
++        if !is_varying {
++            out.push_str(line);
++            out.push('\n');
++            continue;
++        }
++
++        let (ty, name) = (words[2], words[3]);
++        out.push_str(&format!("highp {} {};\n", ty, name));
++
++        if let Some(size) = ty.strip_prefix("mat") {
++            let size: usize = size.parse().ok().filter(|s| (2 ..= 4).contains(s))?;
++            for column in 0 .. size {
++                out.push_str(&format!("{}{} highp vec4 {}_w{};\n", flat, direction, name, column));
++                load.push_str(&format!("  {}[{}] = {}_w{}{};\n", name, column, name, column, SWIZZLE[size]));
++                store.push_str(&format!("  {}_w{} = vec4({}[{}]{});\n", name, column, name, column, PADDING[size]));
++            }
++            continue;
++        }
++
++        let (size, is_int) = match ty {
++            "float" => (1, false),
++            "vec2" => (2, false),
++            "vec3" => (3, false),
++            "vec4" => (4, false),
++            "int" => (1, true),
++            "ivec2" => (2, true),
++            "ivec3" => (3, true),
++            "ivec4" => (4, true),
++            _ => return None,
++        };
++        out.push_str(&format!("{}{} highp vec4 {}_w;\n", flat, direction, name));
++        if is_int {
++            load.push_str(&format!("  {} = {}({}_w{});\n", name, ty, name, SWIZZLE[size]));
++        } else {
++            load.push_str(&format!("  {} = {}_w{};\n", name, name, SWIZZLE[size]));
++        }
++        store.push_str(&format!("  {}_w = vec4({}{});\n", name, name, PADDING[size]));
++    }
++
++    let body = &source[main_start + MAIN.len() ..];
++    out.push_str(MAIN);
++    out.push('\n');
++    if is_vertex {
++        // The varyings are written at the end of `main`, so it must not be left early.
++        if body.contains("return") {
++            return None;
++        }
++        out.push_str(&body[.. body.rfind('}')?]);
++        out.push_str(&store);
++        out.push_str("}\n");
++    } else {
++        out.push_str(&load);
++        out.push_str(body);
++    }
++    Some(out)
++}
++
+ impl ProgramSourceInfo {
+     fn new(
+         device: &GlDevice,
+@@ -385,6 +474,9 @@ impl ProgramSourceInfo {
+ 
+         // Hash the renderer name.
+         hasher.write(device.capabilities.renderer_name.as_bytes());
++        if device.requires_wide_varyings {
++            hasher.write(b"wide-varyings-1");
++        }
+ 
+         let full_name = Self::make_full_name(name, features);
+ 
+@@ -630,6 +722,11 @@ pub struct GlDevice {
+ 
+     // device state
+     bound_textures: [gl::GLuint; 16],
++    /// Sizes of the textures in the slots of sColor0..2, for shaders that cannot use textureSize().
++    color_sizes: [(f32, f32); 3],
++    /// Per program: the uColorSize0..2 locations and the values they hold.
++    color_size_uniforms: FastHashMap<gl::GLuint, [(gl::GLint, (f32, f32)); 3]>,
++    color_sizes_dirty: bool,
+     bound_program: gl::GLuint,
+     bound_program_name: Rc<std::ffi::CString>,
+     bound_vao: GlBoundVertexArray,
+@@ -715,6 +812,9 @@ pub struct GlDevice {
+     /// are null-terminated, to work around driver bugs.
+     requires_null_terminated_shader_source: bool,
+ 
++    /// Whether varyings must all be highp vec4, see `widen_varyings`.
++    requires_wide_varyings: bool,
++
+     /// Whether we must unbind any texture from GL_TEXTURE_EXTERNAL_OES before
+     /// binding to GL_TEXTURE_2D, to work around an android emulator bug.
+     requires_texture_external_unbind: bool,
+@@ -1344,6 +1444,9 @@ impl GlDevice {
+             depth_targets: FastHashMap::default(),
+ 
+             bound_textures: [0; 16],
++            color_sizes: [(0.0, 0.0); 3],
++            color_size_uniforms: FastHashMap::default(),
++            color_sizes_dirty: true,
+             bound_program: 0,
+             bound_program_name: Rc::new(std::ffi::CString::new("").unwrap()),
+             bound_vao: NO_VERTEX_ARRAY,
+@@ -1365,6 +1468,7 @@ impl GlDevice {
+             extensions,
+             texture_storage_usage,
+             requires_null_terminated_shader_source,
++            requires_wide_varyings: is_adreno_3xx && use_optimized_shaders,
+             requires_texture_external_unbind,
+             is_software_webrender,
+             required_transfer_stride,
+@@ -1409,6 +1513,11 @@ impl GlDevice {
+         let mut new_source = Cow::from(source.as_str());
+         // Ensure the source strings we pass to glShaderSource are
+         // null-terminated on buggy platforms.
++        if self.requires_wide_varyings {
++            if let Some(wide) = widen_varyings(source, shader_type == gl::VERTEX_SHADER) {
++                new_source = Cow::from(wide);
++            }
++        }
+         if self.requires_null_terminated_shader_source {
+             new_source.to_mut().push('\0');
+         }
+@@ -1447,6 +1556,30 @@ impl GlDevice {
+         }
+     }
+ 
++    fn set_color_size(&mut self, slot: usize, width: f32, height: f32) {
++        // TextureSampler::Color0..2 are the first three slots (see shade.rs).
++        if slot < 3 && self.color_sizes[slot] != (width, height) {
++            self.color_sizes[slot] = (width, height);
++            self.color_sizes_dirty = true;
++        }
++    }
++
++    /// Passes the sizes of the bound color textures to the bound program; call before drawing.
++    fn update_color_sizes(&mut self) {
++        if !self.color_sizes_dirty {
++            return;
++        }
++        self.color_sizes_dirty = false;
++        if let Some(uniforms) = self.color_size_uniforms.get_mut(&self.bound_program) {
++            for (uniform, size) in uniforms.iter_mut().zip(self.color_sizes.iter()) {
++                if uniform.0 != -1 && uniform.1 != *size {
++                    uniform.1 = *size;
++                    self.gl.uniform_2f(uniform.0, size.0, size.1);
++                }
++            }
++        }
++    }
++
+     fn bind_texture_impl(
+         &mut self,
+         slot: TextureSlot,
+@@ -2534,10 +2667,13 @@ impl GpuBackend for GlDevice {
+         } else {
+             None
+         };
++        let index = slot.0;
+         self.bind_texture_impl(slot, texture.id, get_gl_target(texture.target), set_swizzle, None);
++        self.set_color_size(index, texture.size.width as f32, texture.size.height as f32);
+     }
+ 
+     fn bind_external_texture(&mut self, slot: TextureSlot, external_texture: &ExternalTexture) {
++        let index = slot.0;
+         self.bind_texture_impl(
+             slot,
+             external_texture.id,
+@@ -2545,6 +2681,8 @@ impl GpuBackend for GlDevice {
+             None,
+             Some(external_texture.image_rendering),
+         );
++        let uv = external_texture.get_uv_rect();
++        self.set_color_size(index, uv.uv0.x.max(uv.uv1.x), uv.uv0.y.max(uv.uv1.y));
+     }
+ 
+     fn begin_render_pass(&mut self, desc: &RenderPassDescriptor) {
+@@ -2780,10 +2918,18 @@ impl GpuBackend for GlDevice {
+         program.u_transform = self.gl.get_uniform_location(program.id, "uTransform");
+         program.u_texture_size = self.gl.get_uniform_location(program.id, "uTextureSize");
+ 
++        // GL keeps uniform values with the program; they start as zero.
++        let color_sizes = ["uColorSize0", "uColorSize1", "uColorSize2"]
++            .map(|name| (self.gl.get_uniform_location(program.id, name), (0.0, 0.0)));
++        if color_sizes.iter().any(|uniform| uniform.0 != -1) {
++            self.color_size_uniforms.insert(program.id, color_sizes);
++        }
++
+         // Sampler uniforms can only be set on the current program.
+         if self.bound_program != program.id {
+             self.gl.use_program(program.id);
+             self.bound_program = program.id;
++            self.color_sizes_dirty = true;
+             self.bound_program_name = program.source_info.full_name_cstr.clone();
+         }
+         for (name, slot) in samplers {
+@@ -2808,6 +2954,7 @@ impl GpuBackend for GlDevice {
+         if self.bound_program != program.id {
+             self.gl.use_program(program.id);
+             self.bound_program = program.id;
++            self.color_sizes_dirty = true;
+             self.bound_program_name = program.source_info.full_name_cstr.clone();
+         }
+         true
+@@ -3075,6 +3222,7 @@ impl GpuBackend for GlDevice {
+     }
+ 
+     fn delete_program(&mut self, mut program: Program) {
++        self.color_size_uniforms.remove(&program.id);
+         if program.id == 0 {
+             return;
+         }
+@@ -3697,6 +3845,7 @@ impl GpuBackend for GlDevice {
+         debug_assert!(self.current_render_pass.is_some(), "draw outside of a render pass");
+         debug_assert!(self.bound_program != 0, "draw without a bound pipeline");
+ 
++        self.update_color_sizes();
+         let _guard = if self.annotate_draw_call_crashes {
+             Some(CrashAnnotatorGuard::new(
+                 &self.crash_annotator,
+@@ -3720,6 +3869,7 @@ impl GpuBackend for GlDevice {
+         debug_assert!(self.current_render_pass.is_some(), "draw outside of a render pass");
+         debug_assert!(self.bound_program != 0, "draw without a bound pipeline");
+ 
++        self.update_color_sizes();
+         let _guard = if self.annotate_draw_call_crashes {
+             Some(CrashAnnotatorGuard::new(
+                 &self.crash_annotator,
+@@ -3738,6 +3888,7 @@ impl GpuBackend for GlDevice {
+         debug_assert!(self.current_render_pass.is_some(), "draw outside of a render pass");
+         debug_assert!(self.bound_program != 0, "draw without a bound pipeline");
+ 
++        self.update_color_sizes();
+         let _guard = if self.annotate_draw_call_crashes {
+             Some(CrashAnnotatorGuard::new(
+                 &self.crash_annotator,
+@@ -3761,6 +3912,7 @@ impl GpuBackend for GlDevice {
+         debug_assert!(self.current_render_pass.is_some(), "draw outside of a render pass");
+         debug_assert!(self.bound_program != 0, "draw without a bound pipeline");
+ 
++        self.update_color_sizes();
+         let _guard = if self.annotate_draw_call_crashes {
+             Some(CrashAnnotatorGuard::new(
+                 &self.crash_annotator,
+@@ -3790,6 +3942,7 @@ impl GpuBackend for GlDevice {
+         debug_assert!(self.current_render_pass.is_some(), "draw outside of a render pass");
+         debug_assert!(self.bound_program != 0, "draw without a bound pipeline");
+ 
++        self.update_color_sizes();
+         let _guard = if self.annotate_draw_call_crashes {
+             Some(CrashAnnotatorGuard::new(
+                 &self.crash_annotator,
+diff --git a/widget/android/GfxInfo.cpp b/widget/android/GfxInfo.cpp
+index 9f45970973..dec94cf4c7 100644
+--- a/widget/android/GfxInfo.cpp
++++ b/widget/android/GfxInfo.cpp
+@@ -247,6 +247,9 @@ void GfxInfo::EnsureInitialized() {
+       ", Manufacturer: %s", NS_LossyConvertUTF16toASCII(mManufacturer).get());
+ 
+   mSDKVersion = java::sdk::Build::VERSION::SDK_INT();
++  // the HARDWARE field isn't available on Android SDK < 8, but we require 9+
++  // anyway.
++  MOZ_ASSERT(mSDKVersion >= 8);
+   jni::String::LocalRef hardware = java::sdk::Build::HARDWARE();
+   mHardware = hardware->ToString();
+   mAdapterDescription.AppendPrintf(
+@@ -461,7 +464,11 @@ nsresult GfxInfo::GetFeatureStatusImpl(
+   // Don't evaluate special cases when evaluating the downloaded blocklist.
+   if (aDriverInfo.IsEmpty()) {
+     if (aFeature == nsIGfxInfo::FEATURE_CANVAS2D_ACCELERATION) {
+-      if (mGLStrings->Renderer().Find("Vivante GC1000") != -1) {
++      if (mSDKVersion < 11) {
++        // It's slower than software due to not having a compositing fast path
++        *aStatus = nsIGfxInfo::FEATURE_BLOCKED_OS_VERSION;
++        aFailureId = "FEATURE_FAILURE_CANVAS_2D_SDK";
++      } else if (mGLStrings->Renderer().Find("Vivante GC1000") != -1) {
+         // Blocklist Vivante GC1000. See bug 1248183.
+         *aStatus = nsIGfxInfo::FEATURE_BLOCKED_DEVICE;
+         aFailureId = "FEATURE_FAILED_CANVAS_2D_HW";
+@@ -479,6 +486,14 @@ nsresult GfxInfo::GetFeatureStatusImpl(
+         return NS_OK;
+       }
+ 
++      if (mSDKVersion <= 17) {
++        if (mGLStrings->Renderer().Find("Adreno (TM) 3") != -1) {
++          *aStatus = nsIGfxInfo::FEATURE_BLOCKED_DEVICE;
++          aFailureId = "FEATURE_FAILURE_ADRENO_3xx";
++        }
++        return NS_OK;
++      }
++
+       if (mHardware.EqualsLiteral("ville")) {
+         *aStatus = nsIGfxInfo::FEATURE_BLOCKED_DEVICE;
+         aFailureId = "FEATURE_FAILURE_VILLE";
+@@ -584,18 +599,11 @@ nsresult GfxInfo::GetFeatureStatusImpl(
+     }
+ 
+     if (aFeature == FEATURE_WEBRENDER_SHADER_CACHE) {
+-      // Program binaries are known to be buggy on Adreno 3xx. While we haven't
+-      // encountered any correctness or stability issues with them, loading them
+-      // fails more often than not, so is a waste of time. Better to just not
+-      // even attempt to cache them. See bug 1615574.
+-      const bool isAdreno3xx =
+-          mGLStrings->Renderer().LowerCaseFindASCII("adreno (tm) 3") >= 0;
+-      if (isAdreno3xx) {
+-        *aStatus = nsIGfxInfo::FEATURE_BLOCKED_DEVICE;
+-        aFailureId = "FEATURE_FAILURE_ADRENO_3XX";
+-      } else {
+-        *aStatus = nsIGfxInfo::FEATURE_STATUS_OK;
+-      }
++      // Upstream blocks this on Adreno 3xx (bug 1615574: loading often fails). On an Adreno 320
++      // with Android 4.4 every program loads in 1 ms, while compiling them takes up to 9 s each.
++      // A program that fails to load is compiled as usual.
++      *aStatus = nsIGfxInfo::FEATURE_STATUS_OK;
++      return NS_OK;
+     }
+ 
+     if (aFeature == FEATURE_WEBRENDER_OPTIMIZED_SHADERS) {

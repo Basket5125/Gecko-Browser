@@ -1,0 +1,1321 @@
+Java: guards and replacements for everything newer than API 16
+
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/Clipboard.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/Clipboard.java
+index 4b920572ad..7d3204b547 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/Clipboard.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/Clipboard.java
+@@ -179,7 +179,7 @@ public final class Clipboard {
+     // which is a subclass of android.text.ClipboardManager.
+     final ClipboardManager cm =
+         (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+-    if (isPrivateData) {
++    if (isPrivateData && Build.VERSION.SDK_INT >= 24) {
+       final PersistableBundle extras = new PersistableBundle();
+       extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+       clipData.getDescription().setExtras(extras);
+@@ -307,7 +307,7 @@ public final class Clipboard {
+     final ClipboardManager cm =
+         (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+     final ClipDescription description = cm.getPrimaryClipDescription();
+-    if (description == null) {
++    if (description == null || Build.VERSION.SDK_INT < 26) {
+       return 0;
+     }
+     return description.getTimestamp();
+@@ -376,7 +376,7 @@ public final class Clipboard {
+     if (bytes == null) {
+       return null;
+     }
+-    return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
++    return new String(bytes, java.nio.charset.Charset.forName("UTF-8"));
+   }
+ 
+   /**
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java
+index 2fc536b42a..0ec8515d31 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoAppShell.java
+@@ -37,7 +37,6 @@ import android.net.NetworkInfo;
+ import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Debug;
+-import android.os.LocaleList;
+ import android.os.Looper;
+ import android.os.PowerManager;
+ import android.os.VibrationEffect;
+@@ -62,11 +61,13 @@ import java.net.InetSocketAddress;
+ import java.net.Proxy;
+ import java.nio.ByteBuffer;
+ import java.util.List;
++import java.util.Locale;
+ import java.util.StringTokenizer;
+ import org.jetbrains.annotations.NotNull;
+ import org.mozilla.gecko.annotation.WrapForJNI;
+ import org.mozilla.gecko.util.HardwareUtils;
+ import org.mozilla.gecko.util.InputDeviceUtils;
++import org.mozilla.gecko.util.LegacyCompat;
+ import org.mozilla.gecko.util.ProxySelector;
+ import org.mozilla.gecko.util.ThreadUtils;
+ import org.mozilla.geckoview.BuildConfig;
+@@ -271,14 +272,21 @@ public class GeckoAppShell {
+     return (location.hasAccuracy() && radius > 0) ? radius : 1001;
+   }
+ 
++  private static long getLocationNanos(final Location location) {
++    // Location.getElapsedRealtimeNanos() is only available since API 17.
++    return Build.VERSION.SDK_INT >= 17
++        ? location.getElapsedRealtimeNanos()
++        : location.getTime() * 1000000L;
++  }
++
+   private static Location determineReliableLocation(
+       @NotNull final Location locA, @NotNull final Location locB) {
+     // The 6 seconds were chosen arbitrarily
+     final long closeTime = 6000000000L;
+     final boolean isNearSameTime =
+-        Math.abs((locA.getElapsedRealtimeNanos() - locB.getElapsedRealtimeNanos())) <= closeTime;
++        Math.abs((getLocationNanos(locA) - getLocationNanos(locB))) <= closeTime;
+     final boolean isAMoreAccurate = getLocationAccuracy(locA) < getLocationAccuracy(locB);
+-    final boolean isAMoreRecent = locA.getElapsedRealtimeNanos() > locB.getElapsedRealtimeNanos();
++    final boolean isAMoreRecent = getLocationNanos(locA) > getLocationNanos(locB);
+     if (isNearSameTime) {
+       return isAMoreAccurate ? locA : locB;
+     }
+@@ -416,7 +424,9 @@ public class GeckoAppShell {
+       final float accuracy = location.hasAccuracy() ? location.getAccuracy() : Float.NaN;
+ 
+       final float altitudeAccuracy =
+-          location.hasVerticalAccuracy() ? location.getVerticalAccuracyMeters() : Float.NaN;
++          Build.VERSION.SDK_INT >= 26 && location.hasVerticalAccuracy()
++              ? location.getVerticalAccuracyMeters()
++              : Float.NaN;
+ 
+       final float speed = location.hasSpeed() ? location.getSpeed() : Float.NaN;
+ 
+@@ -700,7 +710,7 @@ public class GeckoAppShell {
+   @WrapForJNI(calledFrom = "gecko")
+   private static boolean hasHDRScreen() {
+     final Display display = sScreenCompat.getDisplay(sDisplayId);
+-    return display != null && display.isHdr();
++    return Build.VERSION.SDK_INT >= 26 && display != null && display.isHdr();
+   }
+ 
+   @WrapForJNI(calledFrom = "gecko")
+@@ -722,6 +732,9 @@ public class GeckoAppShell {
+ 
+   @WrapForJNI(calledFrom = "gecko")
+   private static float getHDRPeakBrightness() {
++    if (Build.VERSION.SDK_INT < 24) {
++      return 80.0f;
++    }
+     final Display display = sScreenCompat.getDisplay(sDisplayId);
+     if (display != null) {
+       final HdrCapabilities hdrCapabilities = display.getHdrCapabilities();
+@@ -733,7 +746,7 @@ public class GeckoAppShell {
+   }
+ 
+   private static Vibrator vibrator() {
+-    return getApplicationContext().getSystemService(Vibrator.class);
++    return (Vibrator) getApplicationContext().getSystemService(Context.VIBRATOR_SERVICE);
+   }
+ 
+   @SuppressLint("MissingPermission")
+@@ -741,6 +754,10 @@ public class GeckoAppShell {
+   private static void vibrate(final long milliseconds) {
+     sVibrationEndTime = System.nanoTime() + milliseconds * 1000000;
+     try {
++      if (Build.VERSION.SDK_INT < 26) {
++        vibrator().vibrate(milliseconds);
++        return;
++      }
+       vibrator()
+           .vibrate(VibrationEffect.createOneShot(milliseconds, VibrationEffect.DEFAULT_AMPLITUDE));
+     } catch (final SecurityException ignore) {
+@@ -763,6 +780,10 @@ public class GeckoAppShell {
+ 
+     sVibrationEndTime = System.nanoTime() + vibrationDuration * 1000000;
+     try {
++      if (Build.VERSION.SDK_INT < 26) {
++        vibrator().vibrate(pattern, repeat);
++        return;
++      }
+       vibrator().vibrate(VibrationEffect.createWaveform(pattern, repeat));
+     } catch (final SecurityException ignore) {
+       Log.w(LOGTAG, "No VIBRATE permission");
+@@ -840,6 +861,9 @@ public class GeckoAppShell {
+ 
+   @WrapForJNI(calledFrom = "gecko", exceptionMode = "nsresult")
+   private static String getDNSDomains() {
++    if (Build.VERSION.SDK_INT < 23) {
++      return "";
++    }
+     ensureConnectivityManager();
+     final Network net = sConnectivityManager.getActiveNetwork();
+     if (net == null) {
+@@ -870,7 +894,7 @@ public class GeckoAppShell {
+       android.R.attr.colorBackground,
+       android.R.attr.panelColorForeground,
+       android.R.attr.panelColorBackground,
+-      android.R.attr.colorAccent,
++      Build.VERSION.SDK_INT >= 21 ? android.R.attr.colorAccent : 0,
+     };
+ 
+     final int[] result = new int[attrsAppearance.length];
+@@ -904,7 +928,7 @@ public class GeckoAppShell {
+     // TODO(m_kato):
+     // Android 16 will have `layout related APIs such as setLayoutLabelNonLocalized
+     // to get keyboard layout label.
+-    return ims.getLanguageTag();
++    return Build.VERSION.SDK_INT >= 24 ? ims.getLanguageTag() : ims.getLocale().replace('_', '-');
+   }
+ 
+   @WrapForJNI(calledFrom = "gecko")
+@@ -1098,7 +1122,8 @@ public class GeckoAppShell {
+     }
+ 
+     final InetSocketAddress proxyAddress = (InetSocketAddress) proxy.address();
+-    final String proxyString = proxyAddress.getHostString() + ":" + proxyAddress.getPort();
++    final String proxyString = (Build.VERSION.SDK_INT >= 19 ? proxyAddress.getHostString() : proxyAddress.getHostName())
++            + ":" + proxyAddress.getPort();
+ 
+     switch (proxy.type()) {
+       case HTTP:
+@@ -1256,6 +1281,23 @@ public class GeckoAppShell {
+     void onDisplayRemoved(int displayId);
+   }
+ 
++  /** Android 4.1: there is no DisplayManager and only the default display. */
++  private static class JellyBeanScreenCompat extends JellyBeanMR1ScreenCompat {
++    @Override
++    @SuppressWarnings("deprecation")
++    public Rect getScreenSize(final int displayId) {
++      final Display disp = getDisplay(displayId);
++      return new Rect(0, 0, disp.getWidth(), disp.getHeight());
++    }
++
++    @Override
++    @SuppressWarnings("deprecation")
++    public Display getDisplay(final int displayId) {
++      return ((WindowManager) getApplicationContext().getSystemService(Context.WINDOW_SERVICE))
++          .getDefaultDisplay();
++    }
++  }
++
+   private static class JellyBeanMR1ScreenCompat implements ScreenCompat {
+     private int mDensityDpi = 0;
+     private Float mDensity = null;
+@@ -1409,8 +1451,10 @@ public class GeckoAppShell {
+   static {
+     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+       sScreenCompat = new AndroidSScreenCompat();
+-    } else {
++    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+       sScreenCompat = new JellyBeanMR1ScreenCompat();
++    } else {
++      sScreenCompat = new JellyBeanScreenCompat();
+     }
+   }
+ 
+@@ -1537,11 +1581,10 @@ public class GeckoAppShell {
+ 
+   @WrapForJNI
+   public static String[] getDefaultLocales() {
+-    final LocaleList list = LocaleList.getDefault();
+-    final int n = list.size();
+-    final String[] locales = new String[n];
+-    for (int i = 0; i < n; i++) {
+-      locales[i] = list.get(i).toLanguageTag();
++    final Locale[] list = LegacyCompat.getLocales();
++    final String[] locales = new String[list.length];
++    for (int i = 0; i < list.length; i++) {
++      locales[i] = LegacyCompat.toLanguageTag(list[i]);
+     }
+     return locales;
+   }
+@@ -1577,6 +1620,9 @@ public class GeckoAppShell {
+ 
+   @WrapForJNI(calledFrom = "gecko")
+   private static int getMemoryUsage(final String stateName) {
++    if (Build.VERSION.SDK_INT < 23) {
++      return -1;
++    }
+     final Debug.MemoryInfo memInfo = new Debug.MemoryInfo();
+     Debug.getMemoryInfo(memInfo);
+     final String usage = memInfo.getMemoryStat(stateName);
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoNetworkManager.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoNetworkManager.java
+index dc8cbeb4d7..e17039c774 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoNetworkManager.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoNetworkManager.java
+@@ -139,6 +139,9 @@ public class GeckoNetworkManager extends BroadcastReceiver {
+       return;
+     }
+ 
++    if (Build.VERSION.SDK_INT < 23) {
++      return; // ConnectivityManager.getDefaultProxy was added in API 23.
++    }
+     final ProxyInfo proxyInfo = connectivityManager.getDefaultProxy();
+     if (proxyInfo == null) {
+       if (GeckoThread.isRunning()) {
+@@ -476,7 +479,8 @@ public class GeckoNetworkManager extends BroadcastReceiver {
+    * no-op if a callback is already registered.
+    */
+   private void registerNetworkCallback(final Context context) {
+-    if (mNetworkCallback != null) {
++    // Only used for private DNS, which needs API 28.
++    if (mNetworkCallback != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+       return;
+     }
+ 
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoSystemStateListener.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoSystemStateListener.java
+index 34db8eee38..84030e4950 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoSystemStateListener.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/GeckoSystemStateListener.java
+@@ -165,6 +165,9 @@ public class GeckoSystemStateListener implements InputManager.InputDeviceListene
+    */
+   @WrapForJNI(calledFrom = "gecko")
+   private static boolean prefersReducedMotion() {
++    if (Build.VERSION.SDK_INT < 17) {
++      return false;
++    }
+     final ContentResolver contentResolver = sApplicationContext.getContentResolver();
+ 
+     return Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1)
+@@ -179,6 +182,9 @@ public class GeckoSystemStateListener implements InputManager.InputDeviceListene
+    */
+   @WrapForJNI(calledFrom = "gecko")
+   private static boolean isInvertedColors() {
++    if (Build.VERSION.SDK_INT < 21) {
++      return false;
++    }
+     final ContentResolver contentResolver = sApplicationContext.getContentResolver();
+ 
+     return Settings.Secure.getInt(
+@@ -194,6 +200,9 @@ public class GeckoSystemStateListener implements InputManager.InputDeviceListene
+    */
+   @WrapForJNI(calledFrom = "gecko")
+   private static boolean prefersContrast() {
++    if (Build.VERSION.SDK_INT < 21) {
++      return false;
++    }
+     final ContentResolver contentResolver = sApplicationContext.getContentResolver();
+ 
+     final boolean highTextContrastEnabled =
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/InputMethods.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/InputMethods.java
+index 352a5180c6..63f420eea1 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/InputMethods.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/InputMethods.java
+@@ -5,6 +5,7 @@
+ package org.mozilla.gecko;
+ 
+ import android.content.Context;
++import android.os.Build;
+ import android.provider.Settings.Secure;
+ import android.view.View;
+ import android.view.inputmethod.InputMethodInfo;
+@@ -70,8 +71,9 @@ public final class InputMethods {
+ 
+   public static boolean needsSoftResetWorkaround(final String inputMethod) {
+     // Stock latin IME on Android 4.2 and above
+-    return (METHOD_ANDROID_LATINIME.equals(inputMethod)
+-        || METHOD_GOOGLE_LATINIME.equals(inputMethod));
++    return Build.VERSION.SDK_INT >= 17
++        && (METHOD_ANDROID_LATINIME.equals(inputMethod)
++            || METHOD_GOOGLE_LATINIME.equals(inputMethod));
+   }
+ 
+   /**
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/SpeechSynthesisService.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/SpeechSynthesisService.java
+index 02087ea679..9a0f594fee 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/SpeechSynthesisService.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/SpeechSynthesisService.java
+@@ -5,6 +5,7 @@
+ package org.mozilla.gecko;
+ 
+ import android.content.Context;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.speech.tts.TextToSpeech;
+ import android.speech.tts.UtteranceProgressListener;
+@@ -68,7 +69,8 @@ public class SpeechSynthesisService {
+               return;
+             }
+             @SuppressWarnings("deprecation")
+-            final Locale defaultLocale = tss.getDefaultLanguage();
++            final Locale defaultLocale =
++                Build.VERSION.SDK_INT >= 18 ? tss.getDefaultLanguage() : tss.getLanguage();
+             for (final Locale locale : getAvailableLanguages()) {
+               @SuppressWarnings("deprecation")
+               final Set<String> features = tss.getFeatures(locale);
+@@ -90,7 +92,8 @@ public class SpeechSynthesisService {
+   }
+ 
+   private static Set<Locale> getAvailableLanguages() {
+-    final Set<Locale> availableLanguages = getTTS().getAvailableLanguages();
++    final Set<Locale> availableLanguages =
++        Build.VERSION.SDK_INT >= 21 ? getTTS().getAvailableLanguages() : null;
+     if (availableLanguages != null) {
+       return availableLanguages;
+     }
+@@ -145,12 +148,23 @@ public class SpeechSynthesisService {
+     tss.setLanguage(getVoiceLocale(uri));
+     tss.setSpeechRate(rate);
+     tss.setPitch(pitch);
+-    final int speakRes = tss.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
++    final int speakRes;
++    if (Build.VERSION.SDK_INT >= 21) {
++      speakRes = tss.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
++    } else {
++      final java.util.HashMap<String, String> legacyParams = new java.util.HashMap<>();
++      legacyParams.put(TextToSpeech.Engine.KEY_PARAM_VOLUME, Float.toString(volume));
++      legacyParams.put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId);
++      speakRes = tss.speak(text, TextToSpeech.QUEUE_FLUSH, legacyParams);
++    }
+     result.set(speakRes == TextToSpeech.SUCCESS);
+   }
+ 
+   /* package */ static Locale getVoiceLocale(final String uri) {
+     final String[] parts = uri.substring(VOICE_URI_PREFIX.length()).split("_#", 2);
++    if (Build.VERSION.SDK_INT < 21) {
++      return org.mozilla.gecko.util.LegacyCompat.forLanguageTag(parts[0].replace('_', '-'));
++    }
+     final Locale.Builder builder =
+         new Locale.Builder().setLocale(Locale.forLanguageTag(parts[0].replace('_', '-')));
+     if (parts.length > 1) {
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/gfx/GeckoSurfaceTexture.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/gfx/GeckoSurfaceTexture.java
+index 36a6411c5c..75dfd2c198 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/gfx/GeckoSurfaceTexture.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/gfx/GeckoSurfaceTexture.java
+@@ -5,8 +5,10 @@
+ package org.mozilla.gecko.gfx;
+ 
+ import android.graphics.SurfaceTexture;
++import android.os.Build;
+ import android.util.Log;
+ import android.util.LongSparseArray;
++import androidx.annotation.RequiresApi;
+ import java.util.LinkedList;
+ import java.util.concurrent.atomic.AtomicInteger;
+ import org.mozilla.gecko.annotation.WrapForJNI;
+@@ -35,6 +37,7 @@ import org.mozilla.gecko.annotation.WrapForJNI;
+     init(handle, false);
+   }
+ 
++  @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+   private GeckoSurfaceTexture(final long handle, final boolean singleBufferMode) {
+     super(0, singleBufferMode);
+     init(handle, singleBufferMode);
+@@ -146,6 +149,11 @@ import org.mozilla.gecko.annotation.WrapForJNI;
+     mListener = listener;
+   }
+ 
++  @WrapForJNI
++  public static boolean isSingleBufferSupported() {
++    return Build.VERSION.SDK_INT >= 19;
++  }
++
+   @WrapForJNI
+   public synchronized void incrementUse() {
+     mUseCount.incrementAndGet();
+@@ -224,7 +232,12 @@ import org.mozilla.gecko.annotation.WrapForJNI;
+         throw new IllegalArgumentException("Already have a GeckoSurfaceTexture with that handle");
+       }
+ 
+-      final GeckoSurfaceTexture gst = new GeckoSurfaceTexture(handle, singleBufferMode);
++      final GeckoSurfaceTexture gst;
++      if (isSingleBufferSupported()) {
++        gst = new GeckoSurfaceTexture(handle, singleBufferMode);
++      } else {
++        gst = new GeckoSurfaceTexture(handle);
++      }
+ 
+       sSurfaceTextures.put(handle, gst);
+ 
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/gfx/SurfaceAllocator.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/gfx/SurfaceAllocator.java
+index 1f32a7f0a0..e7c4d3c986 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/gfx/SurfaceAllocator.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/gfx/SurfaceAllocator.java
+@@ -78,6 +78,10 @@ import org.mozilla.gecko.process.GeckoServiceChildProcess;
+         return null;
+       }
+ 
++      if (singleBufferMode && !GeckoSurfaceTexture.isSingleBufferSupported()) {
++        return null;
++      }
++
+       final GeckoSurface surface = sAllocator.acquireSurface(width, height, singleBufferMode);
+       if (surface == null) {
+         Log.w(LOGTAG, "Failed to acquire GeckoSurface: RemoteSurfaceAllocator returned null");
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/mozglue/GeckoLoader.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/mozglue/GeckoLoader.java
+index 4eebf76eb2..b46c1d0940 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/mozglue/GeckoLoader.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/mozglue/GeckoLoader.java
+@@ -132,7 +132,9 @@ public final class GeckoLoader {
+       putenv("CACHE_DIRECTORY=" + f.getPath());
+ 
+       final android.os.UserManager um =
+-          (android.os.UserManager) context.getSystemService(Context.USER_SERVICE);
++          Build.VERSION.SDK_INT >= 17
++              ? (android.os.UserManager) context.getSystemService(Context.USER_SERVICE)
++              : null;
+       if (um != null) {
+         putenv(
+             "MOZ_ANDROID_USER_SERIAL_NUMBER="
+@@ -268,13 +270,18 @@ public final class GeckoLoader {
+       }
+     }
+ 
+-    final String[] abis = Build.SUPPORTED_ABIS;
+-    for (final String abi : abis) {
+-      if (tryLoadWithABI(lib, outDir, apkPath, abi)) {
+-        return true;
++    if (Build.VERSION.SDK_INT >= 21) {
++      final String[] abis = Build.SUPPORTED_ABIS;
++      for (final String abi : abis) {
++        if (tryLoadWithABI(lib, outDir, apkPath, abi)) {
++          return true;
++        }
+       }
++      return false;
++    } else {
++      final String abi = Build.CPU_ABI;
++      return tryLoadWithABI(lib, outDir, apkPath, abi);
+     }
+-    return false;
+   }
+ 
+   private static boolean tryLoadWithABI(
+@@ -379,12 +386,22 @@ public final class GeckoLoader {
+       return;
+     }
+ 
++    if (Build.VERSION.SDK_INT < 26) {
++      // Functions that Gecko needs and older versions of bionic do not have.
++      doLoadLibrary(context, "compat16");
++    }
+     doLoadLibrary(context, "mozglue");
+     sMozGlueLoaded = true;
+   }
+ 
+   public static synchronized void loadGeckoLibs(final Context context) {
+     loadLibsSetupLocked(context);
++    if (Build.VERSION.SDK_INT < 23) {
++      // Old linkers do not look for dependencies in the app's library directory, but do find
++      // libraries that are already loaded. libnss3 was loaded by loadNSSLibs.
++      doLoadLibrary(context, "gkcodecs");
++      doLoadLibrary(context, "lgpllibs");
++    }
+     loadGeckoLibsNative();
+   }
+ 
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/DebugConfig.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/DebugConfig.java
+index d07d9035ac..6128bbbf02 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/DebugConfig.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/DebugConfig.java
+@@ -4,6 +4,7 @@
+ 
+ package org.mozilla.gecko.util;
+ 
++import android.os.Build;
+ import android.os.Bundle;
+ import android.util.Log;
+ import androidx.annotation.NonNull;
+@@ -47,6 +48,11 @@ public class DebugConfig {
+ 
+   public static @NonNull DebugConfig fromFile(final @NonNull File configFile)
+       throws FileNotFoundException {
++    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
++      // There are a lot of problems with SnakeYaml on older version let's just bail.
++      throw new ConfigException("Config version is only supported for SDK_INT >= 21.");
++    }
++
+     final LoaderOptions options = new LoaderOptions();
+     final Constructor constructor = new Constructor(DebugConfig.class, options);
+     final TypeDescription description = new TypeDescription(DebugConfig.class);
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/GeckoBundle.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/GeckoBundle.java
+index 463a4c80df..de33281857 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/GeckoBundle.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/GeckoBundle.java
+@@ -7,6 +7,7 @@ package org.mozilla.gecko.util;
+ import android.graphics.Point;
+ import android.graphics.PointF;
+ import android.graphics.RectF;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Parcel;
+ import android.os.Parcelable;
+@@ -958,8 +959,17 @@ public final class GeckoBundle implements Parcelable {
+         }
+         jsonValue = jsonArray;
+       } else {
+-        final Object wrapped = JSONObject.wrap(value);
+-        jsonValue = (wrapped != null) ? wrapped : String.valueOf(value);
++        // JSONObject.wrap was added in API 19.
++        final Object wrapped = Build.VERSION.SDK_INT >= 19 ? JSONObject.wrap(value) : null;
++        if (wrapped != null) {
++          jsonValue = wrapped;
++        } else if (value == null) {
++          jsonValue = JSONObject.NULL;
++        } else if (value instanceof Boolean || value instanceof Number || value instanceof String) {
++          jsonValue = value;
++        } else {
++          jsonValue = String.valueOf(value);
++        }
+       }
+ 
+       out.put(mMap.keyAt(i), jsonValue);
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/LegacyCompat.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/LegacyCompat.java
+new file mode 100644
+index 0000000000..dd07c38f2c
+--- /dev/null
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/LegacyCompat.java
+@@ -0,0 +1,65 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.gecko.util;
++
++import android.content.res.Resources;
++import android.os.Build;
++import android.os.LocaleList;
++import java.util.Locale;
++
++/** Replacements for platform methods that do not exist before Android 5.0-7.0. */
++public final class LegacyCompat {
++  private LegacyCompat() {}
++
++  /** Locale.toLanguageTag() for all API levels. */
++  public static String toLanguageTag(final Locale locale) {
++    if (Build.VERSION.SDK_INT >= 21) {
++      return locale.toLanguageTag();
++    }
++    String language = locale.getLanguage();
++    // Old Java language codes.
++    if ("iw".equals(language)) {
++      language = "he";
++    } else if ("in".equals(language)) {
++      language = "id";
++    } else if ("ji".equals(language)) {
++      language = "yi";
++    } else if (language.isEmpty()) {
++      language = "und";
++    }
++    final String country = locale.getCountry();
++    return country.isEmpty() ? language : language + "-" + country;
++  }
++
++  /** Locale.forLanguageTag() for all API levels. Scripts and variants are dropped before 21. */
++  public static Locale forLanguageTag(final String tag) {
++    if (Build.VERSION.SDK_INT >= 21) {
++      return Locale.forLanguageTag(tag);
++    }
++    final String[] parts = tag.replace('_', '-').split("-");
++    for (int i = 1; i < parts.length; i++) {
++      if (parts[i].length() == 2 || (parts[i].length() == 3 && Character.isDigit(parts[i].charAt(0)))) {
++        return new Locale(parts[0], parts[i]);
++      }
++      if (parts[i].length() == 1) {
++        break;
++      }
++    }
++    return new Locale(parts[0]);
++  }
++
++  /** The user's locales, most preferred first. */
++  public static Locale[] getLocales() {
++    if (Build.VERSION.SDK_INT < 24) {
++      return new Locale[] {Locale.getDefault()};
++    }
++    final LocaleList list = LocaleList.getDefault();
++    final Locale[] locales = new Locale[list.size()];
++    for (int i = 0; i < locales.length; i++) {
++      locales[i] = list.get(i);
++    }
++    return locales;
++  }
++}
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/BasicSelectionActionDelegate.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/BasicSelectionActionDelegate.java
+index 987f4e912d..366ee890cc 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/BasicSelectionActionDelegate.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/BasicSelectionActionDelegate.java
+@@ -4,6 +4,7 @@
+ 
+ package org.mozilla.geckoview;
+ 
++import android.os.Build;
+ import android.app.Activity;
+ import android.content.ActivityNotFoundException;
+ import android.content.ComponentName;
+@@ -135,7 +136,8 @@ public class BasicSelectionActionDelegate
+   public BasicSelectionActionDelegate(
+       final @NonNull Activity activity, final boolean useFloatingToolbar) {
+     mActivity = activity;
+-    mUseFloatingToolbar = useFloatingToolbar;
++    // The floating toolbar needs ActionMode.Callback2, added in API 23.
++    mUseFloatingToolbar = useFloatingToolbar && Build.VERSION.SDK_INT >= 23;
+     mExternalActionsEnabled = true;
+   }
+ 
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoInputConnection.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoInputConnection.java
+index 19376d1656..6527360bae 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoInputConnection.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoInputConnection.java
+@@ -4,11 +4,13 @@
+ 
+ package org.mozilla.geckoview;
+ 
++import android.annotation.TargetApi;
+ import android.content.Context;
+ import android.content.res.Configuration;
+ import android.graphics.Matrix;
+ import android.graphics.RectF;
+ import android.media.AudioManager;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.Looper;
+@@ -380,8 +382,13 @@ import org.mozilla.gecko.util.ThreadUtils;
+         });
+   }
+ 
++  @TargetApi(21)
+   @Override // SessionTextInput.EditableListener
+   public void updateCompositionRects(final RectF[] rects, final RectF caretRect) {
++    if (!(Build.VERSION.SDK_INT >= 21)) {
++      return;
++    }
++
+     final View view = getView();
+     if (view == null) {
+       return;
+@@ -412,6 +419,7 @@ import org.mozilla.gecko.util.ThreadUtils;
+         });
+   }
+ 
++  @TargetApi(21)
+   /* package */ void updateCompositionRectsOnUi(
+       final View view, final RectF[] rects, final RectF caretRect, final CharSequence composition) {
+     if (mCursorAnchorInfoBuilder == null) {
+@@ -588,7 +596,9 @@ import org.mozilla.gecko.util.ThreadUtils;
+       // setBatchMode will call onTextChange and/or onSelectionChange for us.
+       mEditableClient.setBatchMode(false);
+     }
+-    super.closeConnection();
++    if (Build.VERSION.SDK_INT >= 24) {
++      super.closeConnection();
++    }
+   }
+ 
+   @Override // SessionTextInput.InputConnectionClient
+@@ -801,6 +811,9 @@ import org.mozilla.gecko.util.ThreadUtils;
+     // Does the same thing as Chromium
+     // https://chromium.googlesource.com/chromium/src/+/49.0.2623.67/chrome/android/java/src/org/chromium/chrome/browser/tab/TabWebContentsDelegateAndroid.java#445
+     // These are all the keys dispatchMediaKeyEvent supports.
++    if (Build.VERSION.SDK_INT < 19) {
++      return;
++    }
+     final Context viewContext = getView().getContext();
+     final AudioManager am = (AudioManager) viewContext.getSystemService(Context.AUDIO_SERVICE);
+     am.dispatchMediaKeyEvent(event);
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java
+index f30b133ab5..e242c0c56c 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntime.java
+@@ -15,6 +15,7 @@ import android.content.pm.ApplicationInfo;
+ import android.content.pm.PackageManager;
+ import android.content.pm.ServiceInfo;
+ import android.content.res.Configuration;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Parcel;
+ import android.os.Parcelable;
+@@ -281,7 +282,8 @@ public final class GeckoRuntime implements Parcelable {
+     mContentBlockingController = new ContentBlockingController();
+     mAutocompleteStorageProxy = new Autocomplete.StorageProxy();
+     mCrashPullProxy = new CrashPullController.CrashPullProxy();
+-    mScreenChangeListener = new GeckoScreenChangeListener();
++    // DisplayManager was added in API 17.
++    mScreenChangeListener = Build.VERSION.SDK_INT >= 17 ? new GeckoScreenChangeListener() : null;
+ 
+     if (sRuntime != null) {
+       throw new IllegalStateException("Only one GeckoRuntime instance is allowed");
+@@ -435,7 +437,8 @@ public final class GeckoRuntime implements Parcelable {
+   private int[] startCrashHelper() {
+     // The crashhelper is only available if we were built with
+     // `--enable-crash-reporter`.
+-    if (!BuildConfig.MOZ_CRASHREPORTER) {
++    // CrashHelper needs android.system.Os, added in API 21.
++    if (!BuildConfig.MOZ_CRASHREPORTER || Build.VERSION.SDK_INT < 21) {
+       return new int[] {-1, -1};
+     }
+ 
+@@ -509,27 +512,29 @@ public final class GeckoRuntime implements Parcelable {
+     Map<String, Object> prefs = settings.getPrefsMap();
+ 
+     // Older versions have problems with SnakeYaml
+-    String configFilePath = settings.getConfigFilePath();
+-    if (configFilePath == null) {
+-      // Default to /data/local/tmp/$PACKAGE-geckoview-config.yaml if android:debuggable="true"
+-      // or if this application is the current Android "debug_app", and to not read configuration
+-      // from a file otherwise.
+-      if (isApplicationDebuggable(context) || isApplicationCurrentDebugApp(context)) {
+-        configFilePath =
+-            String.format(CONFIG_FILE_PATH_TEMPLATE, context.getApplicationInfo().packageName);
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
++      String configFilePath = settings.getConfigFilePath();
++      if (configFilePath == null) {
++        // Default to /data/local/tmp/$PACKAGE-geckoview-config.yaml if android:debuggable="true"
++        // or if this application is the current Android "debug_app", and to not read configuration
++        // from a file otherwise.
++        if (isApplicationDebuggable(context) || isApplicationCurrentDebugApp(context)) {
++          configFilePath =
++              String.format(CONFIG_FILE_PATH_TEMPLATE, context.getApplicationInfo().packageName);
++        }
+       }
+-    }
+ 
+-    if (configFilePath != null && !configFilePath.isEmpty()) {
+-      try {
+-        final DebugConfig debugConfig = DebugConfig.fromFile(new File(configFilePath));
+-        Log.i(LOGTAG, "Adding debug configuration from: " + configFilePath);
+-        prefs = debugConfig.mergeIntoPrefs(prefs);
+-        args = debugConfig.mergeIntoArgs(args);
+-        extras = debugConfig.mergeIntoExtras(extras);
+-      } catch (final DebugConfig.ConfigException e) {
+-        Log.w(LOGTAG, "Failed to add debug configuration from: " + configFilePath, e);
+-      } catch (final FileNotFoundException e) {
++      if (configFilePath != null && !configFilePath.isEmpty()) {
++        try {
++          final DebugConfig debugConfig = DebugConfig.fromFile(new File(configFilePath));
++          Log.i(LOGTAG, "Adding debug configuration from: " + configFilePath);
++          prefs = debugConfig.mergeIntoPrefs(prefs);
++          args = debugConfig.mergeIntoArgs(args);
++          extras = debugConfig.mergeIntoExtras(extras);
++        } catch (final DebugConfig.ConfigException e) {
++          Log.w(LOGTAG, "Failed to add debug configuration from: " + configFilePath, e);
++        } catch (final FileNotFoundException e) {
++        }
+       }
+     }
+ 
+@@ -620,8 +625,14 @@ public final class GeckoRuntime implements Parcelable {
+   private boolean isApplicationCurrentDebugApp(final @NonNull Context context) {
+     final ApplicationInfo applicationInfo = context.getApplicationInfo();
+ 
+-    final String currentDebugApp =
+-        Settings.Global.getString(context.getContentResolver(), Settings.Global.DEBUG_APP);
++    final String currentDebugApp;
++    if (Build.VERSION.SDK_INT >= 17) {
++      currentDebugApp =
++          Settings.Global.getString(context.getContentResolver(), Settings.Global.DEBUG_APP);
++    } else {
++      currentDebugApp =
++          Settings.System.getString(context.getContentResolver(), Settings.System.DEBUG_APP);
++    }
+     return applicationInfo.packageName.equals(currentDebugApp);
+   }
+ 
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
+index b8bebd0dd6..baea0dc2c7 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoRuntimeSettings.java
+@@ -8,7 +8,6 @@ import android.app.Service;
+ import android.graphics.Rect;
+ import android.os.Build;
+ import android.os.Bundle;
+-import android.os.LocaleList;
+ import android.os.Parcel;
+ import android.os.Parcelable;
+ import android.text.TextUtils;
+@@ -27,6 +26,7 @@ import java.util.Locale;
+ import org.mozilla.gecko.EventDispatcher;
+ import org.mozilla.gecko.GeckoSystemStateListener;
+ import org.mozilla.gecko.util.GeckoBundle;
++import org.mozilla.gecko.util.LegacyCompat;
+ import org.mozilla.gecko.util.LocaleUtils;
+ 
+ /** Settings for configuring the Gecko runtime environment. */
+@@ -1537,7 +1537,7 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
+       // Requested locales should be in language or language-region format
+       final String[] normalizedRequestedLocales =
+           Arrays.stream(mRequestedLocales)
+-              .map(Locale::forLanguageTag)
++              .map(LegacyCompat::forLanguageTag)
+               .map(LocaleUtils::getLanguageRegionLocale)
+               .toArray(String[]::new);
+       data.putStringArray("requestedLocales", normalizedRequestedLocales);
+@@ -1557,7 +1557,7 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
+       for (final String locale : mRequestedLocales) {
+         // Requested locales should be in language or language-region format
+         final String normalizedLocale =
+-            LocaleUtils.getLanguageRegionLocale(Locale.forLanguageTag(locale));
++            LocaleUtils.getLanguageRegionLocale(LegacyCompat.forLanguageTag(locale));
+         locales.put(normalizedLocale.toLowerCase(Locale.ROOT), normalizedLocale);
+       }
+     }
+@@ -1573,11 +1573,11 @@ public final class GeckoRuntimeSettings extends RuntimeSettings {
+   }
+ 
+   private static String[] getSystemLocalesForAcceptLanguage() {
+-    final LocaleList localeList = LocaleList.getDefault();
+-    final String[] locales = new String[localeList.size()];
+-    for (int i = 0; i < localeList.size(); i++) {
++    final Locale[] localeList = LegacyCompat.getLocales();
++    final String[] locales = new String[localeList.length];
++    for (int i = 0; i < localeList.length; i++) {
+       // accept-language should be language or language-region format.
+-      locales[i] = LocaleUtils.getLanguageRegionLocale(localeList.get(i));
++      locales[i] = LocaleUtils.getLanguageRegionLocale(localeList[i]);
+     }
+     return locales;
+   }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSession.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSession.java
+index 56f4dd0747..0d73e246b8 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSession.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSession.java
+@@ -2242,7 +2242,11 @@ public class GeckoSession {
+     }
+ 
+     private static boolean equals(final Object a, final Object b) {
+-      return Objects.equals(a, b);
++      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
++        return Objects.equals(a, b);
++      }
++
++      return (a == b) || (a != null && a.equals(b));
+     }
+ 
+     @Override
+@@ -4365,7 +4369,7 @@ public class GeckoSession {
+     default void onPointerIconChange(
+         @NonNull final GeckoSession session, @NonNull final PointerIcon icon) {
+       final View view = session.getTextInput().getView();
+-      if (view != null) {
++      if (view != null && Build.VERSION.SDK_INT >= 24) {
+         view.setPointerIcon(icon);
+       }
+     }
+@@ -6388,7 +6392,7 @@ public class GeckoSession {
+         if (Type.FOLDER == type && uris[0] != null) {
+           GeckoBundle[] filesInWebKitDirectory = filesInWebKitDirectory = new GeckoBundle[0];
+           try {
+-            if (DocumentsContract.isTreeUri(uris[0])) {
++            if (Build.VERSION.SDK_INT >= 24 && DocumentsContract.isTreeUri(uris[0])) {
+               filesInWebKitDirectory =
+                   IntentUtils.traverseTreeUri(context, uris[0]).stream()
+                       .map(f -> f.toGeckoBundle())
+@@ -6411,10 +6415,10 @@ public class GeckoSession {
+           return uri.getPath();
+         }
+         if ("content".equals(uri.getScheme())) {
+-          if (DocumentsContract.isTreeUri(uri)) {
++          if (Build.VERSION.SDK_INT >= 24 && DocumentsContract.isTreeUri(uri)) {
+             return IntentUtils.resolveTreeUri(context, uri);
+           }
+-          if (DocumentsContract.isDocumentUri(context, uri)) {
++          if (Build.VERSION.SDK_INT >= 19 && DocumentsContract.isDocumentUri(context, uri)) {
+             return IntentUtils.resolveDocumentUri(context, uri);
+           }
+           return IntentUtils.resolveContentUri(context, uri);
+@@ -8305,6 +8309,9 @@ public class GeckoSession {
+   /* package */ void setPointerIcon(
+       final int defaultCursor, final @Nullable Bitmap customCursor, final float x, final float y) {
+     ThreadUtils.assertOnUiThread();
++    if (Build.VERSION.SDK_INT < 24) {
++      return; // PointerIcon was added in API 24.
++    }
+ 
+     final PointerIcon icon;
+     if (customCursor != null) {
+@@ -8329,7 +8336,7 @@ public class GeckoSession {
+     ThreadUtils.assertOnUiThread();
+ 
+     final View view = getTextInput().getView();
+-    if (view == null) {
++    if (view == null || Build.VERSION.SDK_INT < 24) {
+       return;
+     }
+ 
+@@ -8340,7 +8347,7 @@ public class GeckoSession {
+     ThreadUtils.assertOnUiThread();
+ 
+     final View view = getTextInput().getView();
+-    if (view == null) {
++    if (view == null || Build.VERSION.SDK_INT < 24) {
+       return;
+     }
+ 
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoView.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoView.java
+index 5458e5e089..e717442c7e 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoView.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoView.java
+@@ -358,7 +358,8 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
+       mSelectionActionDelegate = new BasicSelectionActionDelegate(activity);
+     }
+ 
+-    mAutofillDelegate = new AndroidAutofillDelegate();
++    // AutofillManager was added in API 26.
++    mAutofillDelegate = Build.VERSION.SDK_INT >= 26 ? new AndroidAutofillDelegate() : null;
+     mPrintDelegate = new GeckoViewPrintDelegate();
+   }
+ 
+@@ -596,7 +597,8 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
+     // Make sure the clear color is set to the default
+     mSession.getCompositorController().setClearColor(defaultColor());
+ 
+-    if (isAttachedToWindow()) {
++    // View.isAttachedToWindow was added in API 19.
++    if (getWindowToken() != null) {
+       mDisplay.acquire(session.acquireDisplay());
+     }
+ 
+@@ -609,7 +611,11 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
+             new Runnable() {
+               @Override
+               public void run() {
+-                GeckoView.this.postInvalidateOnAnimation();
++                if (Build.VERSION.SDK_INT >= 16) {
++                  GeckoView.this.postInvalidateOnAnimation();
++                } else {
++                  GeckoView.this.postInvalidateDelayed(10);
++                }
+               }
+             });
+ 
+@@ -772,7 +778,10 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
+     // This needs to be called after the `super.onAttachedToWindow()`.
+     addWindowInsetsListener(KEYBOARD_WINDOW_INSETS_LISTENER, mDisplay);
+     attachWindowInsetsListener(getActivityFromContext(getContext()));
+-    GeckoAppShell.setDisplayId(getDisplay().getDisplayId());
++    GeckoAppShell.setDisplayId(
++        Build.VERSION.SDK_INT >= 17
++            ? getDisplay().getDisplayId()
++            : android.view.Display.DEFAULT_DISPLAY);
+   }
+ 
+   @Override
+@@ -1359,6 +1368,11 @@ public class GeckoView extends FrameLayout implements GeckoDisplay.NewSurfacePro
+ 
+     public GeckoResult<Boolean> onPrintWithStatus(@NonNull final InputStream pdfStream) {
+       final GeckoResult<Boolean> isDialogFinished = new GeckoResult<Boolean>();
++      if (Build.VERSION.SDK_INT < 19) {
++        isDialogFinished.completeExceptionally(
++            new UnsupportedOperationException("Printing needs API 19"));
++        return isDialogFinished;
++      }
+       if (mActivityDelegate == null) {
+         Log.w(LOGTAG, "Missing an activity context delegate, which is required for printing.");
+         isDialogFinished.completeExceptionally(
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/SessionAccessibility.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/SessionAccessibility.java
+index 6be0ac1cad..81e6b8c056 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/SessionAccessibility.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/SessionAccessibility.java
+@@ -193,7 +193,7 @@ public class SessionAccessibility {
+                 + " mAttached="
+                 + mAttached);
+         node = obtainNodeInfo(View.NO_ID);
+-        if (mView.getDisplay() != null) {
++        if (Build.VERSION.SDK_INT < 17 || mView.getDisplay() != null) {
+           // When running junit tests we don't have a display
+           mView.onInitializeAccessibilityNodeInfo(node);
+         }
+@@ -332,7 +332,10 @@ public class SessionAccessibility {
+             return false;
+           }
+           final String value =
+-              arguments.getString(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE);
++              arguments.getString(
++                  Build.VERSION.SDK_INT >= 21
++                      ? AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE
++                      : ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE);
+           if (mAttached) {
+             nativeProvider.setText(virtualViewId, value);
+           }
+@@ -467,8 +470,41 @@ public class SessionAccessibility {
+         });
+   }
+ 
++  /** Ids of the actions used here. AccessibilityAction objects exist only on API 21 and later. */
++  private static final class LegacyAction {
++    static final int ACTION_ACCESSIBILITY_FOCUS = AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS;
++    static final int ACTION_CLEAR_ACCESSIBILITY_FOCUS = AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS;
++    static final int ACTION_CLICK = AccessibilityNodeInfo.ACTION_CLICK;
++    static final int ACTION_COLLAPSE = AccessibilityNodeInfo.ACTION_COLLAPSE;
++    static final int ACTION_COPY = AccessibilityNodeInfo.ACTION_COPY;
++    static final int ACTION_CUT = AccessibilityNodeInfo.ACTION_CUT;
++    static final int ACTION_EXPAND = AccessibilityNodeInfo.ACTION_EXPAND;
++    static final int ACTION_NEXT_AT_MOVEMENT_GRANULARITY = AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY;
++    static final int ACTION_NEXT_HTML_ELEMENT = AccessibilityNodeInfo.ACTION_NEXT_HTML_ELEMENT;
++    static final int ACTION_PASTE = AccessibilityNodeInfo.ACTION_PASTE;
++    static final int ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY = AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY;
++    static final int ACTION_PREVIOUS_HTML_ELEMENT = AccessibilityNodeInfo.ACTION_PREVIOUS_HTML_ELEMENT;
++    static final int ACTION_SCROLL_BACKWARD = AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
++    static final int ACTION_SCROLL_FORWARD = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
++    static final int ACTION_SET_SELECTION = AccessibilityNodeInfo.ACTION_SET_SELECTION;
++  }
++
++  private static void addAction(final AccessibilityNodeInfo node, final int id) {
++    if (Build.VERSION.SDK_INT >= 21) {
++      node.addAction(new AccessibilityAction(id, null));
++    } else {
++      node.addAction(id);
++    }
++  }
++
++  private static void removeAction(final AccessibilityNodeInfo node, final int id) {
++    if (Build.VERSION.SDK_INT >= 21) {
++      node.removeAction(new AccessibilityAction(id, null));
++    }
++  }
++
+   private boolean isInTest() {
+-    return mView != null && mView.getDisplay() == null;
++    return Build.VERSION.SDK_INT >= 17 && mView != null && mView.getDisplay() == null;
+   }
+ 
+   private void requestViewFocus() {
+@@ -496,8 +532,10 @@ public class SessionAccessibility {
+       accessibilityManager.addAccessibilityStateChangeListener(
+           enabled -> updateAccessibilitySettings());
+ 
+-      accessibilityManager.addTouchExplorationStateChangeListener(
+-          enabled -> updateAccessibilitySettings());
++      if (Build.VERSION.SDK_INT >= 19) {
++        accessibilityManager.addTouchExplorationStateChangeListener(
++            enabled -> updateAccessibilitySettings());
++      }
+     }
+ 
+     public static boolean isEnabled() {
+@@ -625,8 +663,11 @@ public class SessionAccessibility {
+       event.setMaxScrollX(eventData.getInt("maxScrollX", -1));
+       event.setMaxScrollY(eventData.getInt("maxScrollY", -1));
+       event.setChecked((eventData.getInt("flags") & FLAG_CHECKED) != 0);
+-      event.setContentChangeTypes(
+-          eventData.getInt("contentChangeType", AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED));
++      if (Build.VERSION.SDK_INT >= 19) {
++        event.setContentChangeTypes(
++            eventData.getInt(
++                "contentChangeType", AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED));
++      }
+     }
+ 
+     // Update stored state from this event.
+@@ -744,7 +785,7 @@ public class SessionAccessibility {
+ 
+     private CharSequence addSpansToText(
+         @Nullable final String text, @Nullable final String language) {
+-      if (text == null || language == null) {
++      if (text == null || language == null || Build.VERSION.SDK_INT < 21) {
+         return text;
+       }
+ 
+@@ -783,12 +824,12 @@ public class SessionAccessibility {
+ 
+       final boolean isRoot = id == View.NO_ID;
+       if (isRoot) {
+-        if (mView.getDisplay() != null) {
++        if (Build.VERSION.SDK_INT < 17 || mView.getDisplay() != null) {
+           // When running junit tests we don't have a display
+           mView.onInitializeAccessibilityNodeInfo(node);
+         }
+-        node.addAction(AccessibilityAction.ACTION_SCROLL_BACKWARD);
+-        node.addAction(AccessibilityAction.ACTION_SCROLL_FORWARD);
++        addAction(node, LegacyAction.ACTION_SCROLL_BACKWARD);
++        addAction(node, LegacyAction.ACTION_SCROLL_FORWARD);
+       } else {
+         node.setParent(mView, parentId);
+       }
+@@ -816,20 +857,22 @@ public class SessionAccessibility {
+       node.setContentDescription(addSpansToText(String.join(" ", contentDescription), language));
+ 
+       // Set live region
+-      node.setLiveRegion(liveRegion);
++      if (Build.VERSION.SDK_INT >= 19) {
++        node.setLiveRegion(liveRegion);
++      }
+ 
+       // Add actions
+-      node.addAction(AccessibilityAction.ACTION_NEXT_HTML_ELEMENT);
+-      node.addAction(AccessibilityAction.ACTION_PREVIOUS_HTML_ELEMENT);
+-      node.addAction(AccessibilityAction.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY);
+-      node.addAction(AccessibilityAction.ACTION_NEXT_AT_MOVEMENT_GRANULARITY);
++      addAction(node, LegacyAction.ACTION_NEXT_HTML_ELEMENT);
++      addAction(node, LegacyAction.ACTION_PREVIOUS_HTML_ELEMENT);
++      addAction(node, LegacyAction.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY);
++      addAction(node, LegacyAction.ACTION_NEXT_AT_MOVEMENT_GRANULARITY);
+       node.setMovementGranularities(
+           AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER
+               | AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD
+               | AccessibilityNodeInfo.MOVEMENT_GRANULARITY_LINE
+               | AccessibilityNodeInfo.MOVEMENT_GRANULARITY_PARAGRAPH);
+       if ((flags & FLAG_CLICKABLE) != 0) {
+-        node.addAction(AccessibilityAction.ACTION_CLICK);
++        addAction(node, LegacyAction.ACTION_CLICK);
+       }
+ 
+       // Set boolean properties
+@@ -862,10 +905,10 @@ public class SessionAccessibility {
+       }
+ 
+       if (mAccessibilityFocusedNode == id) {
+-        node.addAction(AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS);
++        addAction(node, LegacyAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS);
+         node.setAccessibilityFocused(true);
+       } else {
+-        node.addAction(AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS);
++        addAction(node, LegacyAction.ACTION_ACCESSIBILITY_FOCUS);
+       }
+       node.setFocused(mFocusedNode == id);
+ 
+@@ -878,25 +921,31 @@ public class SessionAccessibility {
+         node.addChild(mView, childId);
+       }
+ 
+-      node.setViewIdResourceName(viewIdResourceName);
++      if (Build.VERSION.SDK_INT >= 18) {
++        node.setViewIdResourceName(viewIdResourceName);
++      }
+ 
+       if ((flags & FLAG_EDITABLE) != 0) {
+-        node.addAction(AccessibilityAction.ACTION_SET_SELECTION);
+-        node.addAction(AccessibilityAction.ACTION_CUT);
+-        node.addAction(AccessibilityAction.ACTION_COPY);
+-        node.addAction(AccessibilityAction.ACTION_PASTE);
+-        node.setEditable(true);
++        addAction(node, LegacyAction.ACTION_SET_SELECTION);
++        addAction(node, LegacyAction.ACTION_CUT);
++        addAction(node, LegacyAction.ACTION_COPY);
++        addAction(node, LegacyAction.ACTION_PASTE);
++        if (Build.VERSION.SDK_INT >= 18) {
++          node.setEditable(true);
++        }
+       }
+ 
+-      node.setMultiLine((flags & FLAG_MULTI_LINE) != 0);
+-      node.setContentInvalid((flags & FLAG_CONTENT_INVALID) != 0);
++      if (Build.VERSION.SDK_INT >= 19) {
++        node.setMultiLine((flags & FLAG_MULTI_LINE) != 0);
++        node.setContentInvalid((flags & FLAG_CONTENT_INVALID) != 0);
++      }
+ 
+-      if (hint != null) {
++      if (hint != null && Build.VERSION.SDK_INT >= 26) {
+         node.setHintText(addSpansToText(hint, language));
+       }
+ 
+       // Set bundle keys like role description
+-      final Bundle bundle = node.getExtras();
++      final Bundle bundle = Build.VERSION.SDK_INT >= 19 ? node.getExtras() : new Bundle();
+       if (geckoRole != null) {
+         bundle.putCharSequence("AccessibilityNodeInfo.geckoRole", geckoRole);
+       }
+@@ -916,15 +965,15 @@ public class SessionAccessibility {
+ 
+       if ((flags & FLAG_EXPANDABLE) != 0) {
+         if ((flags & FLAG_EXPANDED) != 0) {
+-          node.removeAction(AccessibilityAction.ACTION_EXPAND);
+-          node.addAction(AccessibilityAction.ACTION_COLLAPSE);
++          removeAction(node, LegacyAction.ACTION_EXPAND);
++          addAction(node, LegacyAction.ACTION_COLLAPSE);
+         } else {
+-          node.removeAction(AccessibilityAction.ACTION_COLLAPSE);
+-          node.addAction(AccessibilityAction.ACTION_EXPAND);
++          removeAction(node, LegacyAction.ACTION_COLLAPSE);
++          addAction(node, LegacyAction.ACTION_EXPAND);
+         }
+       }
+ 
+-      node.setContextClickable((flags & FLAG_CONTEXT_CLICKABLE) != 0);
++      if (Build.VERSION.SDK_INT >= 23) node.setContextClickable((flags & FLAG_CONTEXT_CLICKABLE) != 0);
+     }
+ 
+     @SuppressWarnings("deprecation")
+@@ -944,6 +993,9 @@ public class SessionAccessibility {
+         final int rowSpan,
+         final int columnIndex,
+         final int columnSpan) {
++      if (Build.VERSION.SDK_INT < 21) {
++        return;
++      }
+       @SuppressWarnings("deprecation")
+       final CollectionItemInfo collectionItemInfo =
+           CollectionItemInfo.obtain(rowIndex, rowSpan, columnIndex, columnSpan, false);
+@@ -957,6 +1009,9 @@ public class SessionAccessibility {
+         final int columnCount,
+         final int selectionMode,
+         final boolean isHierarchical) {
++      if (Build.VERSION.SDK_INT < 21) {
++        return;
++      }
+       @SuppressWarnings("deprecation")
+       final CollectionInfo collectionInfo =
+           CollectionInfo.obtain(rowCount, columnCount, isHierarchical, selectionMode);
+@@ -971,6 +1026,9 @@ public class SessionAccessibility {
+         final float max,
+         final float current,
+         final boolean makeSettable) {
++      if (Build.VERSION.SDK_INT < 19) {
++        return;
++      }
+       @SuppressWarnings("deprecation")
+       final RangeInfo rangeInfo = RangeInfo.obtain(rangeType, min, max, current);
+       node.setRangeInfo(rangeInfo);
+@@ -978,10 +1036,10 @@ public class SessionAccessibility {
+       if (makeSettable) {
+         // Give it extra actions for adjusting its value.
+         if (current > min) {
+-          node.addAction(AccessibilityAction.ACTION_SCROLL_FORWARD);
++          addAction(node, LegacyAction.ACTION_SCROLL_FORWARD);
+         }
+         if (current < max) {
+-          node.addAction(AccessibilityAction.ACTION_SCROLL_BACKWARD);
++          addAction(node, LegacyAction.ACTION_SCROLL_BACKWARD);
+         }
+       }
+     }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/SessionTextInput.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/SessionTextInput.java
+index 213eb907c6..d688a43212 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/SessionTextInput.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/SessionTextInput.java
+@@ -5,6 +5,7 @@
+ package org.mozilla.geckoview;
+ 
+ import android.annotation.SuppressLint;
++import android.annotation.TargetApi;
+ import android.content.Context;
+ import android.graphics.RectF;
+ import android.os.Handler;
+@@ -246,6 +247,7 @@ public final class SessionTextInput {
+       }
+     }
+ 
++    @TargetApi(21)
+     @Override
+     public void updateCursorAnchorInfo(
+         @NonNull final GeckoSession session, @NonNull final CursorAnchorInfo info) {
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/WebExtensionController.java b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/WebExtensionController.java
+index 6ef5f9cf72..ef9d31954c 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/WebExtensionController.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/WebExtensionController.java
+@@ -5,6 +5,7 @@
+ package org.mozilla.geckoview;
+ 
+ import android.annotation.SuppressLint;
++import android.os.Build;
+ import android.util.Log;
+ import android.util.SparseArray;
+ import androidx.annotation.AnyThread;
+@@ -1754,7 +1755,11 @@ public class WebExtensionController {
+     }
+ 
+     private static boolean equals(final Object a, final Object b) {
+-      return Objects.equals(a, b);
++      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
++        return Objects.equals(a, b);
++      }
++
++      return (a == b) || (a != null && a.equals(b));
+     }
+ 
+     @Override

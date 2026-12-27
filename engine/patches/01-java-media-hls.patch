@@ -1,0 +1,875 @@
+Media: MediaCodec without API 21 callbacks (JellyBeanAsyncCodec), media3 1.2.1 (last for API 16) for HLS
+
+diff --git a/dom/media/platforms/AllocationPolicy.cpp b/dom/media/platforms/AllocationPolicy.cpp
+index 048ba993f4..b28725f677 100644
+--- a/dom/media/platforms/AllocationPolicy.cpp
++++ b/dom/media/platforms/AllocationPolicy.cpp
+@@ -73,7 +73,17 @@ void AllocPolicyImpl::RejectAll() {
+   }
+ }
+ 
+-static int32_t MediaDecoderLimitDefault() { return -1; }
++static int32_t MediaDecoderLimitDefault() {
++#ifdef MOZ_WIDGET_ANDROID
++  if (jni::GetAPIVersion() < 18) {
++    // Older Android versions have broken support for multiple simultaneous
++    // decoders, see bug 1278574.
++    return 1;
++  }
++#endif
++  // Otherwise, set no decoder limit.
++  return -1;
++}
+ 
+ StaticMutex GlobalAllocPolicy::sMutex;
+ 
+diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
+index e33ed530de..42bfbefade 100644
+--- a/gradle/libs.versions.toml
++++ b/gradle/libs.versions.toml
+@@ -35,7 +35,7 @@ exifinterface = "1.4.2"
+ fragment = "1.9.1"
+ glance = "1.2.0"
+ lifecycle = "2.11.0"
+-media3 = "1.11.1"
++media3 = "1.2.1" # last one for Android 4.1 (API 16)
+ navigation = "2.10.2"
+ navigation3 = "1.2.0"
+ paging = "3.5.3"
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/AsyncCodec.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/AsyncCodec.java
+index 575815496a..72bb5c5acd 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/AsyncCodec.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/AsyncCodec.java
+@@ -10,15 +10,10 @@ import android.media.MediaCrypto;
+ import android.media.MediaFormat;
+ import android.os.Handler;
+ import android.view.Surface;
+-import java.io.IOException;
+ import java.nio.ByteBuffer;
+ 
+ // A wrapper interface that mimics the new {@link android.media.MediaCodec} asynchronous mode API.
+ public interface AsyncCodec {
+-  static AsyncCodec create(final String name) throws IOException {
+-    return new AsyncCodecImpl(name);
+-  }
+-
+   interface Callbacks {
+     void onInputBufferAvailable(AsyncCodec codec, int index);
+ 
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/AsyncCodecFactory.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/AsyncCodecFactory.java
+new file mode 100644
+index 0000000000..c26256b5a6
+--- /dev/null
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/AsyncCodecFactory.java
+@@ -0,0 +1,19 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.gecko.media;
++
++import android.os.Build;
++import java.io.IOException;
++
++public final class AsyncCodecFactory {
++  public static AsyncCodec create(final String name) throws IOException {
++    // A bug that getInputBuffer() could fail after flush() then start() wasn't fixed until MR1.
++    // See:
++    // https://android.googlesource.com/platform/frameworks/av/+/d9e0603a1be07dbb347c55050c7d4629ea7492e8
++    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1
++        ? new AsyncCodecImpl(name)
++        : new JellyBeanAsyncCodec(name);
++  }
++}
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/Codec.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/Codec.java
+index 15dad9982d..65048c35d1 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/Codec.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/Codec.java
+@@ -10,6 +10,7 @@ import android.media.MediaCodecInfo.VideoCapabilities;
+ import android.media.MediaCodecList;
+ import android.media.MediaCrypto;
+ import android.media.MediaFormat;
++import android.os.Build;
+ import android.os.IBinder;
+ import android.os.RemoteException;
+ import android.util.Log;
+@@ -494,6 +495,13 @@ import org.mozilla.gecko.gfx.GeckoSurface;
+         }
+         final String name = info.getName();
+         if (isEncoder && width > 0 && height > 0) {
++          if (Build.VERSION.SDK_INT < 21) {
++            if (name.startsWith("OMX.google.")) {
++              continue; // Too slow, and the supported sizes are unknown.
++            }
++            found.add(name);
++            continue;
++          }
+           final VideoCapabilities c = info.getCapabilitiesForType(mimeType).getVideoCapabilities();
+           if (c != null && !c.isSizeSupported(width, height)) {
+             if (DEBUG) {
+@@ -521,7 +529,7 @@ import org.mozilla.gecko.gfx.GeckoSurface;
+       final int flags,
+       final String drmStubId) {
+     try {
+-      final AsyncCodec codec = AsyncCodec.create(name);
++      final AsyncCodec codec = AsyncCodecFactory.create(name);
+       codec.setCallbacks(new Callbacks(), null);
+ 
+       final MediaCrypto crypto = RemoteMediaDrmBridgeStub.getMediaCrypto(drmStubId);
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/CodecProxy.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/CodecProxy.java
+index a58a56f53b..6299cb07f6 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/CodecProxy.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/CodecProxy.java
+@@ -4,6 +4,7 @@
+ 
+ package org.mozilla.gecko.media;
+ 
++import android.os.Build;
+ import android.media.MediaCodec;
+ import android.media.MediaCodec.BufferInfo;
+ import android.media.MediaCodec.CryptoInfo;
+@@ -405,6 +406,11 @@ public final class CodecProxy {
+       return false;
+     }
+ 
++    if (android.os.Build.VERSION.SDK_INT < 19) {
++      Log.w(LOGTAG, "this api was added in API level 19");
++      return false;
++    }
++
+     if (mRemote == null) {
+       Log.w(LOGTAG, "codec already ended");
+       return true;
+@@ -488,7 +494,7 @@ public final class CodecProxy {
+   @WrapForJNI
+   public static boolean setCryptoPatternIfNeeded(
+       final CryptoInfo info, final int blocksToEncrypt, final int blocksToSkip) {
+-    if (blocksToEncrypt > 0 || blocksToSkip > 0) {
++    if (Build.VERSION.SDK_INT >= 24 && (blocksToEncrypt > 0 || blocksToSkip > 0)) {
+       info.setPattern(new CryptoInfo.Pattern(blocksToEncrypt, blocksToSkip));
+       return true;
+     }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsAudioRenderer.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsAudioRenderer.java
+index f9787e816c..3b793b6506 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsAudioRenderer.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsAudioRenderer.java
+@@ -7,6 +7,7 @@ package org.mozilla.gecko.media;
+ import android.media.MediaCodec;
+ import android.media.MediaCodec.BufferInfo;
+ import android.media.MediaCodec.CryptoInfo;
++import android.os.Build;
+ import android.util.Log;
+ import androidx.annotation.NonNull;
+ import androidx.annotation.OptIn;
+@@ -80,7 +81,8 @@ public class GeckoHlsAudioRenderer extends GeckoHlsRendererBase {
+      *         if there's no sampleRate/channelCount in format.
+      */
+     final boolean decoderCapable =
+-        ((format.sampleRate == Format.NO_VALUE
++        android.os.Build.VERSION.SDK_INT < 21
++            || ((format.sampleRate == Format.NO_VALUE
+                 || info.isAudioSampleRateSupportedV21(format.sampleRate))
+             && (format.channelCount == Format.NO_VALUE
+                 || info.isAudioChannelCountSupportedV21(format.channelCount)));
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsRendererBase.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsRendererBase.java
+index bef49c8ae8..685d211bac 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsRendererBase.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsRendererBase.java
+@@ -195,7 +195,6 @@ public abstract class GeckoHlsRendererBase extends BaseRenderer {
+           getIndex(),
+           getCurrentFormat(),
+           C.FORMAT_HANDLED,
+-          null,
+           false,
+           ExoPlaybackException.ERROR_CODE_DECODER_INIT_FAILED);
+     }
+@@ -295,7 +294,7 @@ public abstract class GeckoHlsRendererBase extends BaseRenderer {
+ 
+   @Override
+   protected synchronized void onPositionReset(
+-      final long positionUs, final boolean joining, final boolean sampleStreamIsResetToKeyFrame) {
++      final long positionUs, final boolean joining) {
+     if (DEBUG) {
+       Log.d(LOGTAG, "onPositionReset : positionUs = " + positionUs);
+     }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsVideoRenderer.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsVideoRenderer.java
+index f6be1202ed..dd41f1b820 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsVideoRenderer.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/GeckoHlsVideoRenderer.java
+@@ -4,10 +4,10 @@
+ 
+ package org.mozilla.gecko.media;
+ 
+-import android.content.Context;
+ import android.media.MediaCodec;
+ import android.media.MediaCodec.BufferInfo;
+ import android.media.MediaCodec.CryptoInfo;
++import android.os.Build;
+ import android.util.Log;
+ import androidx.annotation.NonNull;
+ import androidx.annotation.OptIn;
+@@ -23,9 +23,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
+ import java.nio.ByteBuffer;
+ import java.util.List;
+-import java.util.Optional;
+ import java.util.concurrent.ConcurrentLinkedQueue;
+-import org.mozilla.gecko.GeckoAppShell;
+ import org.mozilla.geckoview.BuildConfig;
+ 
+ @OptIn(markerClass = UnstableApi.class)
+@@ -95,13 +93,21 @@ public class GeckoHlsVideoRenderer extends GeckoHlsRendererBase {
+       return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE);
+     }
+ 
+-    final Context ctx = GeckoAppShell.getApplicationContext();
+-    final Optional<MediaCodecInfo> info =
+-        decoderInfos.stream().filter(i -> i.isFormatSupported(ctx, format)).findFirst();
++    MediaCodecInfo info = null;
++    try {
++      for (final MediaCodecInfo i : decoderInfos) {
++        if (i.isFormatSupported(format)) {
++          info = i;
++          break;
++        }
++      }
++    } catch (final MediaCodecUtil.DecoderQueryException e) {
++      Log.e(LOGTAG, e.getMessage());
++    }
+ 
+     return RendererCapabilities.create(
+-        info.isPresent() ? C.FORMAT_HANDLED : C.FORMAT_EXCEEDS_CAPABILITIES,
+-        info.isPresent() && info.get().adaptive
++        info != null ? C.FORMAT_HANDLED : C.FORMAT_EXCEEDS_CAPABILITIES,
++        info != null && info.adaptive
+             ? RendererCapabilities.ADAPTIVE_SEAMLESS
+             : RendererCapabilities.ADAPTIVE_NOT_SEAMLESS,
+         RendererCapabilities.TUNNELING_NOT_SUPPORTED);
+@@ -132,7 +138,6 @@ public class GeckoHlsVideoRenderer extends GeckoHlsRendererBase {
+           getIndex(),
+           currentFormat,
+           C.FORMAT_HANDLED,
+-          null,
+           false,
+           ExoPlaybackException.ERROR_CODE_DECODER_INIT_FAILED);
+     }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/HttpChannelDataSource.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/HttpChannelDataSource.java
+index 7ffd47221b..f224ce0a1f 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/HttpChannelDataSource.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/HttpChannelDataSource.java
+@@ -223,7 +223,10 @@ public final class HttpChannelDataSource extends BaseDataSource implements HttpD
+     // callers can look up headers regardless of the casing Necko delivers.
+     final Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+     for (final Map.Entry<String, String> entry : response.headers.entrySet()) {
+-      headers.computeIfAbsent(entry.getKey(), k -> new ArrayList<>()).add(entry.getValue());
++      if (!headers.containsKey(entry.getKey())) {
++        headers.put(entry.getKey(), new ArrayList<>());
++      }
++      headers.get(entry.getKey()).add(entry.getValue());
+     }
+     mResponseHeaders = Collections.unmodifiableMap(headers);
+     mFinalUri = response.uri;
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/JellyBeanAsyncCodec.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/JellyBeanAsyncCodec.java
+new file mode 100644
+index 0000000000..4ee0087689
+--- /dev/null
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/JellyBeanAsyncCodec.java
+@@ -0,0 +1,518 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.gecko.media;
++
++import android.os.Build;
++import android.media.MediaCodec;
++import android.media.MediaCodecInfo.CodecCapabilities;
++import android.media.MediaCrypto;
++import android.media.MediaFormat;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.os.Looper;
++import android.os.Message;
++import android.util.Log;
++import android.view.Surface;
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.util.concurrent.atomic.AtomicInteger;
++import org.mozilla.gecko.util.HardwareCodecCapabilityUtils;
++
++// Implement async API using MediaCodec sync mode (API v16).
++// This class uses internal worker thread/handler (mBufferPoller) to poll
++// input and output buffer and notifies the client through callbacks.
++final class JellyBeanAsyncCodec implements AsyncCodec {
++  private static final String LOGTAG = "GeckoAsyncCodecAPIv16";
++  private static final boolean DEBUG = false;
++
++  private static final int ERROR_CODEC = -10000;
++
++  private abstract class CancelableHandler extends Handler {
++    private static final int MSG_CANCELLATION = 0x434E434C; // 'CNCL'
++
++    protected CancelableHandler(final Looper looper) {
++      super(looper);
++    }
++
++    protected void cancel() {
++      removeCallbacksAndMessages(null);
++      sendEmptyMessage(MSG_CANCELLATION);
++      // Wait until handleMessageLocked() is done.
++      synchronized (this) {
++      }
++    }
++
++    protected boolean isCanceled() {
++      return hasMessages(MSG_CANCELLATION);
++    }
++
++    // Subclass should implement this and return true if it handles msg.
++    // Warning: Never, ever call super.handleMessage() in this method!
++    protected abstract boolean handleMessageLocked(Message msg);
++
++    public final void handleMessage(final Message msg) {
++      // Block cancel() during handleMessageLocked().
++      synchronized (this) {
++        if (isCanceled() || handleMessageLocked(msg)) {
++          return;
++        }
++      }
++
++      switch (msg.what) {
++        case MSG_CANCELLATION:
++          // Just a marker. Nothing to do here.
++          if (DEBUG) {
++            Log.d(
++                LOGTAG,
++                "handler " + this + " done cancellation, codec=" + JellyBeanAsyncCodec.this);
++          }
++          break;
++        default:
++          super.handleMessage(msg);
++          break;
++      }
++    }
++  }
++
++  // A handler to invoke AsyncCodec.Callbacks methods.
++  private final class CallbackSender extends CancelableHandler {
++    private static final int MSG_INPUT_BUFFER_AVAILABLE = 1;
++    private static final int MSG_OUTPUT_BUFFER_AVAILABLE = 2;
++    private static final int MSG_OUTPUT_FORMAT_CHANGE = 3;
++    private static final int MSG_ERROR = 4;
++    private Callbacks mCallbacks;
++
++    private CallbackSender(final Looper looper, final Callbacks callbacks) {
++      super(looper);
++      mCallbacks = callbacks;
++    }
++
++    public void notifyInputBuffer(final int index) {
++      if (isCanceled()) {
++        return;
++      }
++
++      final Message msg = obtainMessage(MSG_INPUT_BUFFER_AVAILABLE);
++      msg.arg1 = index;
++      processMessage(msg);
++    }
++
++    private void processMessage(final Message msg) {
++      if (Looper.myLooper() == getLooper()) {
++        handleMessage(msg);
++      } else {
++        sendMessage(msg);
++      }
++    }
++
++    public void notifyOutputBuffer(final int index, final MediaCodec.BufferInfo info) {
++      if (isCanceled()) {
++        return;
++      }
++
++      final Message msg = obtainMessage(MSG_OUTPUT_BUFFER_AVAILABLE, info);
++      msg.arg1 = index;
++      processMessage(msg);
++    }
++
++    public void notifyOutputFormat(final MediaFormat format) {
++      if (isCanceled()) {
++        return;
++      }
++      processMessage(obtainMessage(MSG_OUTPUT_FORMAT_CHANGE, format));
++    }
++
++    public void notifyError(final int result) {
++      Log.e(LOGTAG, "codec error:" + result);
++      processMessage(obtainMessage(MSG_ERROR, result, 0));
++    }
++
++    protected boolean handleMessageLocked(final Message msg) {
++      switch (msg.what) {
++        case MSG_INPUT_BUFFER_AVAILABLE: // arg1: buffer index.
++          mCallbacks.onInputBufferAvailable(JellyBeanAsyncCodec.this, msg.arg1);
++          break;
++        case MSG_OUTPUT_BUFFER_AVAILABLE: // arg1: buffer index, obj: info.
++          mCallbacks.onOutputBufferAvailable(
++              JellyBeanAsyncCodec.this, msg.arg1, (MediaCodec.BufferInfo) msg.obj);
++          break;
++        case MSG_OUTPUT_FORMAT_CHANGE: // obj: output format.
++          mCallbacks.onOutputFormatChanged(JellyBeanAsyncCodec.this, (MediaFormat) msg.obj);
++          break;
++        case MSG_ERROR: // arg1: error code.
++          mCallbacks.onError(JellyBeanAsyncCodec.this, msg.arg1);
++          break;
++        default:
++          return false;
++      }
++
++      return true;
++    }
++  }
++
++  // Handler to poll input and output buffers using dequeue(Input|Output)Buffer().
++  // One pass takes everything the codec has ready, without waiting, and only waits
++  // (for output) when there was nothing. Waiting for both in turn would hold back 60 fps
++  // video. To prevent it from automatically polling more buffers, use cancel() it
++  // inherits from CancelableHandler.
++  private final class BufferPoller extends CancelableHandler {
++    private static final int MSG_POLL = 1;
++
++    private static final long DEQUEUE_TIMEOUT_US = 10000;
++    // Passes in a row without any buffer (about 200 ms) after which the codec is idle.
++    private static final int MAX_BUSY_IDLE_PASSES = 20;
++    private static final long IDLE_POLL_DELAY_MS = 30;
++
++    // Number of input buffers the client still waits for.
++    private final AtomicInteger mWantedInputs = new AtomicInteger();
++    private int mIdlePasses; // Only used on the poller thread.
++    private volatile boolean mFailed;
++
++    public BufferPoller(final Looper looper) {
++      super(looper);
++    }
++
++    @Override
++    protected void cancel() {
++      super.cancel();
++      mWantedInputs.set(0);
++      mFailed = false;
++    }
++
++    private void requestInputs(final int count) {
++      mWantedInputs.addAndGet(count);
++      pollNow();
++    }
++
++    private void pollNow() {
++      removeMessages(MSG_POLL); // It could be a delayed one.
++      sendEmptyMessage(MSG_POLL);
++    }
++
++    protected boolean handleMessageLocked(final Message msg) {
++      if (msg.what != MSG_POLL) {
++        return false;
++      }
++      try {
++        poll();
++      } catch (final IllegalStateException e) {
++        e.printStackTrace();
++        fail(ERROR_CODEC);
++      }
++      return true;
++    }
++
++    private void fail(final int error) {
++      mFailed = true;
++      mCallbackSender.notifyError(error);
++    }
++
++    private boolean canPoll() {
++      return !mFailed && !isCanceled();
++    }
++
++    private void poll() {
++      boolean gotBuffer = false;
++      while (canPoll() && !mOutputEnded && pollOutputBuffer(0)) {
++        gotBuffer = true;
++      }
++      while (canPoll() && !mInputEnded && mWantedInputs.get() > 0 && pollInputBuffer()) {
++        gotBuffer = true;
++      }
++      if (!gotBuffer && canPoll() && !mOutputEnded) {
++        gotBuffer = pollOutputBuffer(DEQUEUE_TIMEOUT_US);
++      }
++      if (!canPoll()) {
++        return;
++      }
++
++      mIdlePasses = gotBuffer ? 0 : mIdlePasses + 1;
++      if (hasMessages(MSG_POLL)) {
++        return; // Input was queued meanwhile.
++      }
++      final boolean wantsInput = !mInputEnded && mWantedInputs.get() > 0;
++      // When input ended, keep polling remaining output buffers until EOS.
++      final boolean draining = mInputEnded && !mOutputEnded;
++      if (mIdlePasses < MAX_BUSY_IDLE_PASSES && !(mInputEnded && mOutputEnded)) {
++        sendEmptyMessage(MSG_POLL);
++      } else if (wantsInput || draining) {
++        // E.g. paused video: the client holds all output buffers.
++        sendEmptyMessageDelayed(MSG_POLL, IDLE_POLL_DELAY_MS);
++      }
++    }
++
++    // Returns whether the codec had a buffer.
++    private boolean pollInputBuffer() {
++      final int result = mCodec.dequeueInputBuffer(0);
++      if (result >= 0) {
++        mWantedInputs.decrementAndGet();
++        mCallbackSender.notifyInputBuffer(result);
++        return true;
++      }
++      if (result != MediaCodec.INFO_TRY_AGAIN_LATER) {
++        fail(result);
++      }
++      return false;
++    }
++
++    // Returns whether the codec had a buffer or a change to report.
++    private boolean pollOutputBuffer(final long timeoutUs) {
++      final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
++      final int result = mCodec.dequeueOutputBuffer(info, timeoutUs);
++      if (result >= 0) {
++        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
++          mOutputEnded = true;
++        }
++        mCallbackSender.notifyOutputBuffer(result, info);
++        return true;
++      } else if (result == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
++        mOutputBuffers = mCodec.getOutputBuffers();
++        return true;
++      } else if (result == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
++        mOutputBuffers = mCodec.getOutputBuffers();
++        mCallbackSender.notifyOutputFormat(mCodec.getOutputFormat());
++        return true;
++      } else if (result != MediaCodec.INFO_TRY_AGAIN_LATER) {
++        fail(result);
++      }
++      return false;
++    }
++  }
++
++  private MediaCodec mCodec;
++  private ByteBuffer[] mInputBuffers;
++  private ByteBuffer[] mOutputBuffers;
++  private AsyncCodec.Callbacks mCallbacks;
++  private CallbackSender mCallbackSender;
++
++  private BufferPoller mBufferPoller;
++  private volatile boolean mInputEnded;
++  private volatile boolean mOutputEnded;
++
++  // Must be called on a thread with looper.
++  /* package */ JellyBeanAsyncCodec(final String name) throws IOException {
++    mCodec = MediaCodec.createByCodecName(name);
++    initBufferPoller(name + " buffer poller");
++  }
++
++  private void initBufferPoller(final String name) {
++    if (mBufferPoller != null) {
++      Log.e(LOGTAG, "poller already initialized");
++      return;
++    }
++    final HandlerThread thread = new HandlerThread(name);
++    thread.start();
++    mBufferPoller = new BufferPoller(thread.getLooper());
++    if (DEBUG) {
++      Log.d(LOGTAG, "start poller for codec:" + this + ", thread=" + thread.getThreadId());
++    }
++  }
++
++  @Override
++  public void setCallbacks(final AsyncCodec.Callbacks callbacks, final Handler handler) {
++    if (callbacks == null) {
++      return;
++    }
++
++    Looper looper = (handler == null) ? null : handler.getLooper();
++    if (looper == null) {
++      // Use this thread if no handler supplied.
++      looper = Looper.myLooper();
++    }
++    if (looper == null) {
++      // This thread has no looper. Use poller thread.
++      looper = mBufferPoller.getLooper();
++    }
++    mCallbackSender = new CallbackSender(looper, callbacks);
++    if (DEBUG) {
++      Log.d(LOGTAG, "setCallbacks(): sender=" + mCallbackSender);
++    }
++  }
++
++  @Override
++  public void configure(
++      final MediaFormat format, final Surface surface, final MediaCrypto crypto, final int flags) {
++    assertCallbacks();
++
++    mCodec.configure(format, surface, crypto, flags);
++  }
++
++  @Override
++  public boolean isAdaptivePlaybackSupported(final String mimeType) {
++    return HardwareCodecCapabilityUtils.checkSupportsAdaptivePlayback(mCodec, mimeType);
++  }
++
++  @Override
++  public boolean isTunneledPlaybackSupported(final String mimeType) {
++    if (android.os.Build.VERSION.SDK_INT < 21) {
++      return false; // no such feature, and MediaCodec.getCodecInfo() came with API 18
++    }
++    try {
++      return mCodec
++          .getCodecInfo()
++          .getCapabilitiesForType(mimeType)
++          .isFeatureSupported(CodecCapabilities.FEATURE_TunneledPlayback);
++    } catch (final Exception e) {
++      return false;
++    }
++  }
++
++  private void assertCallbacks() {
++    if (mCallbackSender == null) {
++      throw new IllegalStateException(LOGTAG + ": callback must be supplied with setCallbacks().");
++    }
++  }
++
++  @Override
++  public void start() {
++    assertCallbacks();
++
++    mCodec.start();
++    mInputEnded = false;
++    mOutputEnded = false;
++    mInputBuffers = mCodec.getInputBuffers();
++    mOutputBuffers = mCodec.getOutputBuffers();
++    resumeReceivingInputs();
++  }
++
++  @Override
++  public void resumeReceivingInputs() {
++    mBufferPoller.requestInputs(mInputBuffers.length);
++  }
++
++  @Override
++  public final void setBitrate(final int bps) {
++    if (Build.VERSION.SDK_INT < 19) {
++      return; // MediaCodec.setParameters() was added in API 19.
++    }
++    final Bundle params = new Bundle();
++    params.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bps);
++    mCodec.setParameters(params);
++  }
++
++  @Override
++  public final void queueInputBuffer(
++      final int index,
++      final int offset,
++      final int size,
++      final long presentationTimeUs,
++      final int flags) {
++    assertCallbacks();
++
++    mInputEnded = (flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
++
++    if (Build.VERSION.SDK_INT >= 19 && (flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
++      final Bundle params = new Bundle();
++      params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
++      mCodec.setParameters(params);
++    }
++
++    try {
++      mCodec.queueInputBuffer(index, offset, size, presentationTimeUs, flags);
++    } catch (final IllegalStateException e) {
++      e.printStackTrace();
++      mCallbackSender.notifyError(ERROR_CODEC);
++      return;
++    }
++
++    mBufferPoller.requestInputs(1);
++  }
++
++  @Override
++  public final void queueSecureInputBuffer(
++      final int index,
++      final int offset,
++      final MediaCodec.CryptoInfo cryptoInfo,
++      final long presentationTimeUs,
++      final int flags) {
++    assertCallbacks();
++
++    mInputEnded = (flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
++
++    try {
++      mCodec.queueSecureInputBuffer(index, offset, cryptoInfo, presentationTimeUs, flags);
++    } catch (final IllegalStateException e) {
++      e.printStackTrace();
++      mCallbackSender.notifyError(ERROR_CODEC);
++      return;
++    }
++
++    mBufferPoller.requestInputs(1);
++  }
++
++  @Override
++  public final void releaseOutputBuffer(final int index, final boolean render) {
++    assertCallbacks();
++
++    mCodec.releaseOutputBuffer(index, render);
++  }
++
++  @Override
++  public final ByteBuffer getInputBuffer(final int index) {
++    assertCallbacks();
++
++    return mInputBuffers[index];
++  }
++
++  @Override
++  public final ByteBuffer getOutputBuffer(final int index) {
++    assertCallbacks();
++
++    return mOutputBuffers[index];
++  }
++
++  @Override
++  public MediaFormat getInputFormat() {
++    return null;
++  }
++
++  @Override
++  public void flush() {
++    assertCallbacks();
++
++    mInputEnded = false;
++    mOutputEnded = false;
++    cancelPendingTasks();
++    mCodec.flush();
++  }
++
++  private void cancelPendingTasks() {
++    mBufferPoller.cancel();
++    mCallbackSender.cancel();
++  }
++
++  @Override
++  public void stop() {
++    assertCallbacks();
++
++    cancelPendingTasks();
++    mCodec.stop();
++  }
++
++  @Override
++  public void release() {
++    assertCallbacks();
++
++    cancelPendingTasks();
++    mCallbackSender = null;
++    mCodec.release();
++    stopBufferPoller();
++  }
++
++  private void stopBufferPoller() {
++    if (mBufferPoller == null) {
++      Log.e(LOGTAG, "no initialized poller.");
++      return;
++    }
++
++    mBufferPoller.getLooper().quit();
++    mBufferPoller = null;
++
++    if (DEBUG) {
++      Log.d(LOGTAG, "stop poller " + this);
++    }
++  }
++}
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/MediaManager.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/MediaManager.java
+index 730cb78587..269d8bdc01 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/MediaManager.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/MediaManager.java
+@@ -63,7 +63,7 @@ public final class MediaManager extends Service {
+   @Override
+   public synchronized void onCreate() {
+     if (!sNativeLibLoaded) {
+-      GeckoLoader.doLoadLibrary(this, "mozglue");
++      GeckoLoader.loadMozGlue(this);
+       GeckoLoader.suppressCrashDialog();
+       sNativeLibLoaded = true;
+     }
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/RemoteMediaDrmBridgeStub.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/RemoteMediaDrmBridgeStub.java
+index 015228ea5d..8abe81dfc8 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/RemoteMediaDrmBridgeStub.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/RemoteMediaDrmBridgeStub.java
+@@ -141,6 +141,9 @@ final class RemoteMediaDrmBridgeStub extends IMediaDrmBridge.Stub
+   }
+ 
+   RemoteMediaDrmBridgeStub(final String keySystem, final String stubId) throws RemoteException {
++    if (android.os.Build.VERSION.SDK_INT < 23) {
++      throw new RemoteException("DRM needs Android 6.0");
++    }
+     try {
+       mBridge = new GeckoMediaDrmBridge(keySystem);
+       mStubId = stubId;
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/Sample.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/Sample.java
+index 5b7525ab32..17594b4a7c 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/Sample.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/media/Sample.java
+@@ -70,7 +70,9 @@ public final class Sample implements Parcelable {
+ 
+     final int numEncryptBlocks = in.readInt();
+     final int numSkipBlocks = in.readInt();
+-    cryptoInfo.setPattern(new CryptoInfo.Pattern(numEncryptBlocks, numSkipBlocks));
++    if (Build.VERSION.SDK_INT >= 24) {
++      cryptoInfo.setPattern(new CryptoInfo.Pattern(numEncryptBlocks, numSkipBlocks));
++    }
+   }
+ 
+   public Sample set(final BufferInfo info, final CryptoInfo cryptoInfo) {
+diff --git a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/HardwareCodecCapabilityUtils.java b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/HardwareCodecCapabilityUtils.java
+index 0116951745..f6af33e0e9 100644
+--- a/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/HardwareCodecCapabilityUtils.java
++++ b/mobile/android/geckoview/src/main/java/org/mozilla/gecko/util/HardwareCodecCapabilityUtils.java
+@@ -110,8 +110,12 @@ public final class HardwareCodecCapabilityUtils {
+   private static MediaCodecInfo[] getCodecList() {
+     final MediaCodecInfo[] codecList;
+     try {
+-      final MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+-      codecList = list.getCodecInfos();
++      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
++        codecList = getCodecListWithOldAPI();
++      } else {
++        final MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
++        codecList = list.getCodecInfos();
++      }
+     } catch (final RuntimeException e) {
+       Log.e(LOGTAG, "Failed to retrieve media codec support list", e);
+       return new MediaCodecInfo[0];
+@@ -190,7 +194,8 @@ public final class HardwareCodecCapabilityUtils {
+           if (supports10Bit) {
+             aMimeTypes.add("HW10B " + mimeType);
+           }
+-          if (!aIsEncoder) {
++          // getVideoCapabilities() is only available since API 21.
++          if (!aIsEncoder && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+             final MediaCodecInfo.VideoCapabilities video = caps.getVideoCapabilities();
+             if (video != null) {
+               aMimeTypes.add(
+@@ -227,7 +232,7 @@ public final class HardwareCodecCapabilityUtils {
+ 
+   public static boolean checkSupportsAdaptivePlayback(
+       final MediaCodec aCodec, final String aMimeType) {
+-    if (isAdaptivePlaybackBlocklisted(aMimeType)) {
++    if (Build.VERSION.SDK_INT < 19 || isAdaptivePlaybackBlocklisted(aMimeType)) {
+       return false;
+     }
+ 

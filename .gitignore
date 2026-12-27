@@ -13,3 +13,6 @@ local.properties
 # The engine is too big for GitHub; see "Build" in README.md
 *.so
 *.aar
+
+engine/files/
+engine/port/out/

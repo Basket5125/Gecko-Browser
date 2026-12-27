@@ -1,0 +1,149 @@
+C++: JNI and GL calls missing in old Android
+
+diff --git a/gfx/gl/GLContext.cpp b/gfx/gl/GLContext.cpp
+index b8286d2fc8..39cec6008a 100644
+--- a/gfx/gl/GLContext.cpp
++++ b/gfx/gl/GLContext.cpp
+@@ -941,6 +941,25 @@ bool GLContext::InitImpl() {
+       // prevents occasional driver crash.
+       mNeedsFlushBeforeDeleteFB = true;
+     }
++#ifdef MOZ_WIDGET_ANDROID
++    if ((Renderer() == GLRenderer::AdrenoTM305 ||
++         Renderer() == GLRenderer::AdrenoTM320 ||
++         Renderer() == GLRenderer::AdrenoTM330) &&
++        jni::GetAPIVersion() < 21) {
++      // Bug 1164027. Driver crashes when functions such as
++      // glTexImage2D fail due to virtual memory exhaustion.
++      mTextureAllocCrashesOnMapFailure = true;
++    }
++#endif
++#if MOZ_WIDGET_ANDROID
++    if (Renderer() == GLRenderer::SGX540 && jni::GetAPIVersion() <= 15) {
++      // Bug 1288446. Driver sometimes crashes when uploading data to a
++      // texture if the render target has changed since the texture was
++      // rendered from. Calling glCheckFramebufferStatus after
++      // glFramebufferTexture2D prevents the crash.
++      mNeedsCheckAfterAttachTextureToFb = true;
++    }
++#endif
+ 
+     // -
+ 
+@@ -1794,6 +1813,15 @@ void GLContext::InitExtensions() {
+       MarkExtensionUnsupported(OES_EGL_sync);
+     }
+ 
++#ifdef MOZ_WIDGET_ANDROID
++    if (Vendor() == GLVendor::Imagination &&
++        Renderer() == GLRenderer::SGX544MP && jni::GetAPIVersion() < 21) {
++      // Bug 1026404
++      MarkExtensionUnsupported(OES_EGL_image);
++      MarkExtensionUnsupported(OES_EGL_image_external);
++    }
++#endif
++
+     if (Vendor() == GLVendor::ARM && (Renderer() == GLRenderer::Mali400MP ||
+                                       Renderer() == GLRenderer::Mali450MP)) {
+       // Bug 1264505
+diff --git a/gfx/gl/GLContext.h b/gfx/gl/GLContext.h
+index 8cc2a03696..8469f4260c 100644
+--- a/gfx/gl/GLContext.h
++++ b/gfx/gl/GLContext.h
+@@ -2194,6 +2194,9 @@ class GLContext : public GenericAtomicRefCounted, public SupportsWeakPtr {
+     mSymbols.fFramebufferTexture2D(target, attachmentPoint, textureTarget,
+                                    texture, level);
+     AFTER_GL_CALL;
++    if (mNeedsCheckAfterAttachTextureToFb) {
++      fCheckFramebufferStatus(target);
++    }
+   }
+ 
+   void fFramebufferTextureLayer(GLenum target, GLenum attachment,
+@@ -3997,6 +4000,7 @@ class GLContext : public GenericAtomicRefCounted, public SupportsWeakPtr {
+   bool mNeedsTextureSizeChecks = false;
+   bool mNeedsFlushBeforeDeleteFB = false;
+   bool mTextureAllocCrashesOnMapFailure = false;
++  bool mNeedsCheckAfterAttachTextureToFb = false;
+   // Amount of additional padding bytes that must be allocated for
+   // GL_ARRAY_BUFFER buffers to work around driver bugs. See bug 1983036.
+   Maybe<GLint> mVertexBufferExtraPadding;
+diff --git a/gfx/thebes/gfxAndroidPlatform.cpp b/gfx/thebes/gfxAndroidPlatform.cpp
+index f72db40e92..b4b95a60d1 100644
+--- a/gfx/thebes/gfxAndroidPlatform.cpp
++++ b/gfx/thebes/gfxAndroidPlatform.cpp
+@@ -523,6 +523,13 @@ class AndroidVsyncSource final : public VsyncSource,
+ 
+ already_AddRefed<mozilla::gfx::VsyncSource>
+ gfxAndroidPlatform::CreateGlobalHardwareVsyncSource() {
+-  RefPtr<AndroidVsyncSource> vsyncSource = new AndroidVsyncSource();
+-  return vsyncSource.forget();
++  // Vsync was introduced since JB (API 16~18) but inaccurate. Enable only for
++  // KK (API 19) and later.
++  if (jni::GetAPIVersion() >= 19) {
++    RefPtr<AndroidVsyncSource> vsyncSource = new AndroidVsyncSource();
++    return vsyncSource.forget();
++  }
++
++  NS_WARNING("Vsync not supported. Falling back to software vsync");
++  return GetSoftwareVsyncSource();
+ }
+diff --git a/widget/android/AndroidBridge.cpp b/widget/android/AndroidBridge.cpp
+index f6a94bcb50..896c89ee94 100644
+--- a/widget/android/AndroidBridge.cpp
++++ b/widget/android/AndroidBridge.cpp
+@@ -317,7 +317,11 @@ bool AndroidBridge::PumpMessageLoop() {
+   // want. It turns out to be an order of magnitude more performant to do
+   // this extra check here and block less vs. one fewer checks here and
+   // more blocking.
+-  if (msgQueue->IsIdle()) {
++  // MessageQueue.isIdle() is only public since API 23. Without it, the idle
++  // handler installed in GeckoThread.run() posts a marker message, so next()
++  // still returns instead of blocking.
++  static const bool sHasIsIdle = jni::GetAPIVersion() >= 23;
++  if (sHasIsIdle && msgQueue->IsIdle()) {
+     return false;
+   }
+ 
+diff --git a/widget/android/nsDragService.cpp b/widget/android/nsDragService.cpp
+index f0b840975d..a6a837b005 100644
+--- a/widget/android/nsDragService.cpp
++++ b/widget/android/nsDragService.cpp
+@@ -10,6 +10,7 @@
+ #include "mozilla/ScopeExit.h"
+ #include "mozilla/dom/Document.h"
+ #include "mozilla/java/GeckoDragAndDropWrappers.h"
++#include "mozilla/jni/Utils.h"
+ #include "nsArrayUtils.h"
+ #include "nsClipboard.h"
+ #include "nsComponentManagerUtils.h"
+@@ -62,6 +63,12 @@ static nsWindow* GetWindow(dom::Document* aDocument) {
+ nsresult nsDragSession::InvokeDragSessionImpl(
+     nsIWidget* aWidget, nsIArray* aTransferableArray,
+     const Maybe<CSSIntRegion>& aRegion, uint32_t aActionType) {
++  if (jni::GetAPIVersion() < 24) {
++    // View.startDragAndDrop() was added in API 24. Fail here, or the drag
++    // session would never end.
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++
+   uint32_t count = 0;
+   aTransferableArray->GetLength(&count);
+   if (count != 1) {
+diff --git a/widget/android/nsWindow.cpp b/widget/android/nsWindow.cpp
+index 3f6afca01a..9003ba4d7e 100644
+--- a/widget/android/nsWindow.cpp
++++ b/widget/android/nsWindow.cpp
+@@ -298,7 +298,11 @@ class NPZCSupport final
+     MOZ_ASSERT(!!win);
+ #endif  // defined(DEBUG)
+ 
+-    mAndroidVsync = AndroidVsync::GetInstance();
++    // Use vsync for touch resampling on API level 19 and above.
++    // See gfxAndroidPlatform::CreateGlobalHardwareVsyncSource() for comparison.
++    if (jni::GetAPIVersion() >= 19) {
++      mAndroidVsync = AndroidVsync::GetInstance();
++    }
+   }
+ 
+   ~NPZCSupport() {
