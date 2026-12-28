@@ -34,8 +34,8 @@ android {
         minSdkVersion 16
         multiDexEnabled true
         targetSdkVersion 33
-        versionCode 1090
-        versionName "1.0-beta-gecko162.0.2"
+        versionCode 1091
+        versionName "1.0-beta.2-gecko162.0.2"
         // The browser is in English only, so translations inside the libraries are not needed.
         resourceConfigurations += ['en']
 

@@ -167,6 +167,7 @@ covered by the NDK's own notices.
 
 ## Corrected while the app is built
 
-`buildSrc/src/main/java/EngineFixes.java` changes one call in the engine's Java classes when the
-app is built (`AccessibilityNodeInfo.setInputType()` does not exist before Android 4.4). If you
-build the engine again, you can put a version check into `SessionAccessibility.java` instead.
+`buildSrc/src/main/java/EngineFixes.java` changes two places in the engine's Java classes when the
+app is built: `AccessibilityNodeInfo.setInputType()` does not exist before Android 4.4, and
+`EditorInfo.contentMimeTypes` does not exist before Android 7.1. If you build the engine again, you
+can put version checks into `SessionAccessibility.java` and `GeckoEditable.java` instead.
