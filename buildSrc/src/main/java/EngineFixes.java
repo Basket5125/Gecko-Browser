@@ -12,19 +12,23 @@ import org.objectweb.asm.Opcodes;
  * AccessibilityNodeInfo.setInputType() came with Android 4.4; on 4.1-4.3 the browser crashed when
  * a screen reader met a password box. EditorInfo.contentMimeTypes came with Android 7.1; before
  * that the browser crashed when an editable part of a page (contenteditable) got the focus.
+ * MediaCodecInfo.getCapabilitiesForType() is replaced for another reason: the engine asks every
+ * codec at start, and on some devices with Android 4.1 that crashes in the system's native code.
  */
 public abstract class EngineFixes
         implements AsmClassVisitorFactory<InstrumentationParameters.None> {
 
     private static final String NODE = "android/view/accessibility/AccessibilityNodeInfo";
     private static final String EDITOR = "android/view/inputmethod/EditorInfo";
+    private static final String CODEC = "android/media/MediaCodecInfo";
     private static final String COMPAT = "com/example/geckobrowser/EngineCompat";
 
     @Override
     public boolean isInstrumentable(ClassData classData) {
         final String name = classData.getClassName();
         return "org.mozilla.geckoview.SessionAccessibility$NativeProvider".equals(name)
-                || "org.mozilla.geckoview.GeckoEditable".equals(name);
+                || "org.mozilla.geckoview.GeckoEditable".equals(name)
+                || "org.mozilla.gecko.util.HardwareCodecCapabilityUtils".equals(name);
     }
 
     @Override
@@ -42,6 +46,11 @@ public abstract class EngineFixes
                         if (NODE.equals(owner) && "setInputType".equals(method)) {
                             super.visitMethodInsn(Opcodes.INVOKESTATIC, COMPAT, "setInputType",
                                     "(L" + NODE + ";I)V", false);
+                        } else if (CODEC.equals(owner)
+                                && "getCapabilitiesForType".equals(method)) {
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, COMPAT,
+                                    "getCapabilitiesForType",
+                                    type.replace("(", "(L" + CODEC + ";"), false);
                         } else {
                             super.visitMethodInsn(opcode, owner, method, type, isInterface);
                         }
