@@ -18,7 +18,8 @@ Fork of [ethanc8/Gecko-Browser](https://github.com/ethanc8/Gecko-Browser).
 - GeckoView 162.0.2, [modified](engine/README.md) to run on Android 4.1+ (Mozilla's own needs 8.0)
 - Pages drawn by the graphics chip or by the CPU, whichever works on the phone
 - Tabs: full-screen tab switcher, optional "keep pages loaded in every tab" mode
-- Bottom menu on the hardware menu key, history, bookmarks, downloads, share
+- Bottom menu on the hardware menu key, history, bookmarks, downloads, share, shortcuts to pages on
+  the home screen
 - Light, dark and OLED (pure black) themes
 - Address bar shows the domain; tap to edit the full address, with history and search suggestions
 - **Lite mode** for slow devices, in three levels. Unneeded scripts, widgets and embeds never start
@@ -27,7 +28,8 @@ Fork of [ethanc8/Gecko-Browser](https://github.com/ethanc8/Gecko-Browser).
 - **[Site rules](rules/README.md)** updated from this repository every 10 hours, plus your own blocks
 - **Player** button: opens a page's video in the phone's own player or another app (MX Player,
   VLC…), with a local HTTPS proxy so old phones can play videos from modern sites
-- Password manager, parental control, privacy options, notifications about new releases
+- Password manager, parental control, privacy options, HTTP or SOCKS proxy, notifications about new
+  releases
 - Ad and tracker blocking (Gecko's built-in lists)
 - Private mode, auto-hiding address bar, long-press menu for links and images
 
@@ -37,7 +39,7 @@ Get the APK from [Releases](https://github.com/Basket5125/Gecko-Browser/releases
 
 | Version | Engine | Android | Processor |
 |---|---|---|---|
-| [1.0-beta.3](https://github.com/Basket5125/Gecko-Browser/releases/tag/v1.0-beta.3) | GeckoView 162 | 4.1+ | ARMv7 with NEON (`armeabi-v7a`) |
+| [1.0-beta.4](https://github.com/Basket5125/Gecko-Browser/releases/tag/v1.0-beta.4) | GeckoView 162 | 4.1+ | ARMv7 with NEON (`armeabi-v7a`) |
 | [0.8.0](https://github.com/Basket5125/Gecko-Browser/releases/tag/v0.8.0) | GeckoView 118 | 4.0+ | ARMv7, ARM64, x86, x86_64 |
 
 There is no ARM64 build with the new engine; 64-bit phones that still run 32-bit apps can use the

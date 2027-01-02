@@ -775,6 +775,7 @@ public class MainActivity extends AppCompatActivity {
             mGeckoView.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW);
         }
         if (sGeckoRuntime == null) {
+            EngineCompat.codecs(getApplicationContext());
             sGeckoRuntime = GeckoRuntime.create(getApplicationContext(), buildRuntimeSettings());
             FileUploads.clear(this);
             extensions = new Extensions(this, sGeckoRuntime);
@@ -856,6 +857,10 @@ public class MainActivity extends AppCompatActivity {
             prefs.put("media.peerconnection.ice.default_address_only", "true");
             prefs.put("media.peerconnection.ice.no_host", "true");
         }
+        ProxySetting proxy = ProxySetting.parse(privacy.getString("proxy", ""));
+        if (proxy != null) {
+            proxy.putPrefs(prefs);
+        }
         if (privacy.getBoolean("resistFingerprinting", false)) {
             prefs.put("privacy.resistFingerprinting", "true");
         }
@@ -920,7 +925,12 @@ public class MainActivity extends AppCompatActivity {
         if (extra != null) {
             userJs.append(extra.endsWith("\n") ? extra : extra + "\n");
         }
-        writeGeckoUserPrefs(userJs.toString(), prefs.keySet());
+        // A proxy that was only set in about:config is left alone.
+        java.util.List<String> managed = new ArrayList<>(Arrays.asList(MANAGED_PREFS));
+        if (privacy.contains("proxy")) {
+            managed.addAll(Arrays.asList(ProxySetting.PREFS));
+        }
+        writeGeckoUserPrefs(userJs.toString(), prefs.keySet(), managed);
         // Troubleshooting: an empty files/remote-debug (created over adb/root) turns on
         // Gecko's remote debugger socket.
         return new GeckoRuntimeSettings.Builder()
@@ -2008,7 +2018,8 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void writeGeckoUserPrefs(String prefs, java.util.Set<String> active) {
+    private void writeGeckoUserPrefs(String prefs, java.util.Set<String> active,
+            java.util.List<String> managed) {
         File mozillaDir = new File(getFilesDir(), "mozilla");
         File profilesIni = new File(mozillaDir, "profiles.ini");
         try {
@@ -2051,7 +2062,7 @@ public class MainActivity extends AppCompatActivity {
                 boolean changed = false;
                 for (String line : current.split("\n", -1)) {
                     boolean drop = false;
-                    for (String name : MANAGED_PREFS) {
+                    for (String name : managed) {
                         if (!active.contains(name)
                                 && line.startsWith("user_pref(\"" + name + "\",")) {
                             drop = true;
@@ -2137,7 +2148,8 @@ public class MainActivity extends AppCompatActivity {
         target.setContentDelegate(new GeckoSession.ContentDelegate() {
             @Override
             public void onFirstComposite(GeckoSession session) {
-                PageDrawing.drawn(MainActivity.this);
+                PageDrawing.drawn(getApplicationContext());
+                EngineCompat.codecsFine();
             }
 
             @Override
@@ -2297,6 +2309,54 @@ public class MainActivity extends AppCompatActivity {
             public GeckoResult<PromptResponse> onChoicePrompt(GeckoSession session,
                     ChoicePrompt prompt) {
                 return showChoicePrompt(prompt);
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onAlertPrompt(GeckoSession session,
+                    AlertPrompt prompt) {
+                return new PagePrompts(MainActivity.this, dialogTheme()).alert(prompt);
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onButtonPrompt(GeckoSession session,
+                    ButtonPrompt prompt) {
+                return new PagePrompts(MainActivity.this, dialogTheme()).confirm(prompt);
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onTextPrompt(GeckoSession session,
+                    TextPrompt prompt) {
+                return new PagePrompts(MainActivity.this, dialogTheme()).text(prompt);
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onAuthPrompt(GeckoSession session,
+                    AuthPrompt prompt) {
+                return new PagePrompts(MainActivity.this, dialogTheme()).login(prompt);
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onBeforeUnloadPrompt(GeckoSession session,
+                    BeforeUnloadPrompt prompt) {
+                return new PagePrompts(MainActivity.this, dialogTheme()).leave(prompt);
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onRepostConfirmPrompt(GeckoSession session,
+                    RepostConfirmPrompt prompt) {
+                return new PagePrompts(MainActivity.this, dialogTheme()).sendAgain(prompt);
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onDateTimePrompt(GeckoSession session,
+                    DateTimePrompt prompt) {
+                return new PagePrompts(MainActivity.this, dialogTheme()).dateTime(prompt);
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onColorPrompt(GeckoSession session,
+                    ColorPrompt prompt) {
+                return new PagePrompts(MainActivity.this, dialogTheme()).color(prompt);
             }
 
             @Override
@@ -3132,6 +3192,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int MENU_PLAIN_SITE = 15;
     private static final int MENU_PRIVATE = 16;
     private static final int MENU_EXTENSIONS = 17;
+    private static final int MENU_HOME_SCREEN = 18;
     private static final int MENU_COLUMNS = 4;
     /** id, icon, label for the bottom menu grid. */
     private static final int[][] BOTTOM_MENU_ITEMS = {
@@ -3144,6 +3205,7 @@ public class MainActivity extends AppCompatActivity {
             {MENU_PASSWORDS, R.drawable.ic_menu_passwords, R.string.menu_passwords},
             {MENU_EXTENSIONS, R.drawable.ic_menu_extensions, R.string.menu_extensions},
             {MENU_SHARE, R.drawable.ic_menu_share, R.string.menu_share},
+            {MENU_HOME_SCREEN, R.drawable.ic_menu_home_screen, R.string.menu_home_screen},
             {MENU_DESKTOP_MODE, R.drawable.ic_menu_desktop, R.string.menu_desktop},
             {MENU_FULL_SITE, R.drawable.ic_nav_reload, R.string.menu_full_site},
             {MENU_PLAIN_SITE, R.drawable.ic_menu_plain, R.string.menu_plain_site},
@@ -3357,6 +3419,9 @@ public class MainActivity extends AppCompatActivity {
             case MENU_SHARE:
                 shareCurrentPage();
                 break;
+            case MENU_HOME_SCREEN:
+                addCurrentPageToHomeScreen();
+                break;
             case MENU_DEFAULT_BROWSER:
                 showDefaultBrowserSettings();
                 break;
@@ -3405,6 +3470,17 @@ public class MainActivity extends AppCompatActivity {
                 mGeckoSession.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE);
             }
         }, 300);
+    }
+
+    private void addCurrentPageToHomeScreen() {
+        if (currentPageUrl == null || !HistoryStore.isRecordable(currentPageUrl)) {
+            Toast.makeText(this, R.string.favorite_requires_webpage, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (webExecutor == null) {
+            webExecutor = new org.mozilla.geckoview.GeckoWebExecutor(sGeckoRuntime);
+        }
+        new HomeShortcut(this, dialogTheme(), webExecutor).ask(currentPageUrl, currentPageTitle);
     }
 
     private void shareCurrentPage() {

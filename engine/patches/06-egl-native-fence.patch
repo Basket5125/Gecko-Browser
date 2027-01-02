@@ -1,0 +1,18 @@
+diff --git a/gfx/webrender_bindings/RenderCompositorEGL.cpp b/gfx/webrender_bindings/RenderCompositorEGL.cpp
+index 63c3941..91e3dba 100644
+--- a/gfx/webrender_bindings/RenderCompositorEGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorEGL.cpp
+@@ -134,8 +134,11 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
+   const auto& egl = gle->mEgl;
+ 
+   EGLSync sync = nullptr;
+-  if (layers::AndroidHardwareBufferManager::Get() ||
+-      layers::GpuProcessAndroidImageReaderMap::Get()) {
++  // Some drivers (Mali on Android 5.0) make native fences but do not have
++  // eglDupNativeFenceFDANDROID. The extension is only set when it was found.
++  if (egl->IsExtensionSupported(gl::EGLExtension::ANDROID_native_fence_sync) &&
++      (layers::AndroidHardwareBufferManager::Get() ||
++       layers::GpuProcessAndroidImageReaderMap::Get())) {
+     sync = egl->fCreateSyncKHR(LOCAL_EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
+   }
+   if (sync) {

@@ -57,6 +57,15 @@ public class SettingsActivity extends Activity {
             @Override
             public void onClick(View view) {
 
+                String proxy = ((EditText) findViewById(R.id.proxyEditText)).getText()
+                        .toString().trim();
+                if (!proxy.isEmpty() && ProxySetting.parse(proxy) == null) {
+                    // Saving it anyway would open pages without the proxy.
+                    android.widget.Toast.makeText(SettingsActivity.this, R.string.proxy_bad,
+                            android.widget.Toast.LENGTH_LONG).show();
+                    findViewById(R.id.proxyEditText).requestFocus();
+                    return;
+                }
                 SharedPreferences.Editor editor = getSharedPreferences("settingsPrefs", MODE_PRIVATE).edit();
 
                 Switch s;
@@ -160,6 +169,11 @@ public class SettingsActivity extends Activity {
                     editor.putBoolean((String) item[1], on);
                     engineChanged |= on != before && (Boolean) item[3];
                 }
+                if (!proxy.equals(getSharedPreferences("settingsPrefs", MODE_PRIVATE)
+                        .getString("proxy", ""))) {
+                    engineChanged = true;
+                    editor.putString("proxy", proxy);
+                }
                 editor.putString("ownBlocks",
                         ((EditText) findViewById(R.id.ownBlocksEditText)).getText().toString());
                 int checkedFont = ((android.widget.RadioGroup) findViewById(R.id.pageFontGroup))
@@ -253,6 +267,7 @@ public class SettingsActivity extends Activity {
                     prefs.getBoolean((String) item[1], (Boolean) item[2]));
         }
         ((EditText) findViewById(R.id.ownBlocksEditText)).setText(prefs.getString("ownBlocks", ""));
+        ((EditText) findViewById(R.id.proxyEditText)).setText(prefs.getString("proxy", ""));
         setUpRulesUpdate();
         setUpPageFont();
 

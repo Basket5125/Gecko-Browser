@@ -293,4 +293,26 @@
     <string name="page_font_force">Use this font on every page, instead of the fonts pages bring (saves data)</string>
     <string name="page_font_bad">This file is not a font the phone can read</string>
     <string name="page_font_no_picker">No app to choose files with. Install a file manager.</string>
+    <string name="proxy">Proxy</string>
+    <string name="proxy_hint">host:port or socks5://host:port</string>
+    <string name="proxy_bad">The proxy has to look like host:port, or socks5://host:port</string>
+    <string name="menu_home_screen">Add to home screen</string>
+    <string name="home_screen_name">Name of the shortcut</string>
+    <string name="home_screen_add">Add</string>
+    <string name="home_screen_added">Shortcut added</string>
+    <string name="home_screen_failed">This home screen does not take shortcuts</string>
+    <string name="page_login">Sign in</string>
+    <string name="page_login_proxy">The proxy asks for a name and a password</string>
+    <string name="page_login_plain">Anyone on the network can read what you type here.</string>
+    <string name="page_login_user">User name</string>
+    <string name="page_login_password">Password</string>
+    <string name="page_leave">Leave this page?</string>
+    <string name="page_leave_text">What you entered may not be saved.</string>
+    <string name="page_leave_yes">Leave</string>
+    <string name="page_leave_no">Stay</string>
+    <string name="page_send_again">Send the form again?</string>
+    <string name="page_send_again_text">Reloading repeats what you did on this page, such as an order or a search.</string>
+    <string name="page_send_again_yes">Send again</string>
+    <string name="page_clear">Clear</string>
+    <string name="page_color">Pick a color</string>
 </resources>

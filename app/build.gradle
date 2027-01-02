@@ -34,8 +34,8 @@ android {
         minSdkVersion 16
         multiDexEnabled true
         targetSdkVersion 33
-        versionCode 1092
-        versionName "1.0-beta.3-gecko162.0.2"
+        versionCode 1093
+        versionName "1.0-beta.4-gecko162.0.2"
         // The browser is in English only, so translations inside the libraries are not needed.
         resourceConfigurations += ['en']
 
@@ -203,6 +203,31 @@ task copyEngineLibs(type: Sync) {
             if (digest.digest().encodeHex().toString() != sum) {
                 throw new GradleException("${name} does not match SHA256SUMS")
             }
+        }
+    }
+    doLast {
+        if (geckoArch == "arm") {
+            fixNativeFence(new File(engineLibs, "${geckoAbi}/libxul.so"))
+        }
+    }
+}
+
+// What engine/patches/06-egl-native-fence.patch does, for engine files that were built without it:
+// RenderCompositorEGL::EndFrame() checks that the driver has eglDupNativeFenceFDANDROID before it
+// makes a fence. In return it no longer checks for the map of image readers, which always exists.
+def fixNativeFence(File lib) {
+    byte[] old = "c84878440068002800f00081d6f82c062979d0e900a8002900f03c82".decodeHex()
+    byte[] fixed = "d6f82c06d0e900a8daf8e010002900f0fd802979002900f03d8200bf".decodeHex()
+    int at = 0x487562e // the same in the file and in memory
+    new RandomAccessFile(lib, "rw").withCloseable { file ->
+        byte[] now = new byte[old.length]
+        file.seek(at)
+        file.readFully(now)
+        if (Arrays.equals(now, old)) {
+            file.seek(at)
+            file.write(fixed)
+        } else {
+            logger.warn("libxul.so is another build: native fence not changed, use patch 06")
         }
     }
 }

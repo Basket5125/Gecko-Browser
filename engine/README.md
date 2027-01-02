@@ -122,6 +122,7 @@ needs (for example media3 1.2.1).
 | `03-widget-gl-api16.patch` | C++: JNI and OpenGL calls that old Android does not have |
 | `04-fonts.patch` | Fonts: the system font list of old Android, and font files placed in the profile |
 | `05-webrender-adreno3xx.patch` | WebRender: works around shader compiler faults of Adreno 3xx drivers and caches compiled programs there |
+| `06-egl-native-fence.patch` | No native fence on drivers without `eglDupNativeFenceFDANDROID` (crash on a Galaxy Note 3 with Android 5.0). Added after the published library was built; `fixNativeFence` in `app/build.gradle` makes the same change in that library |
 
 ## What `port/` does
 
@@ -167,9 +168,11 @@ covered by the NDK's own notices.
 
 ## Corrected while the app is built
 
-`buildSrc/src/main/java/EngineFixes.java` changes three things in the engine's Java classes when the
+`buildSrc/src/main/java/EngineFixes.java` changes these things in the engine's Java classes when the
 app is built: `AccessibilityNodeInfo.setInputType()` does not exist before Android 4.4,
 `EditorInfo.contentMimeTypes` does not exist before Android 7.1, and before Android 4.3
-`MediaCodecInfo.getCapabilitiesForType()` is not called, because it crashes on some devices. If you
+`MediaCodecInfo.getCapabilitiesForType()` is not called, because it crashes on some devices. The
+answers of `HardwareCodecCapabilityUtils` are also kept between starts, because asking every codec
+took 4.5 seconds on a Galaxy S4. If you
 build the engine again, you can put version checks into `SessionAccessibility.java`,
 `GeckoEditable.java` and `HardwareCodecCapabilityUtils.java` instead.

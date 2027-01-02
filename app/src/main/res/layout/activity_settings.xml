@@ -863,6 +863,26 @@
                 android:layout_height="wrap_content"
                 android:text="@string/title6_privacy" />
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:labelFor="@+id/proxyEditText"
+                android:paddingLeft="10dp"
+                android:paddingTop="10dp"
+                android:paddingRight="10dp"
+                android:text="@string/proxy"
+                android:textSize="18sp" />
+
+            <EditText
+                android:id="@+id/proxyEditText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:autofillHints="no"
+                android:hint="@string/proxy_hint"
+                android:inputType="textNoSuggestions|textUri"
+                android:singleLine="true"
+                android:textSize="15sp" />
+
             <RelativeLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

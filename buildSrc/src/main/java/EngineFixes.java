@@ -3,6 +3,7 @@ import com.android.build.api.instrumentation.ClassContext;
 import com.android.build.api.instrumentation.ClassData;
 import com.android.build.api.instrumentation.InstrumentationParameters;
 import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
@@ -14,6 +15,8 @@ import org.objectweb.asm.Opcodes;
  * that the browser crashed when an editable part of a page (contenteditable) got the focus.
  * MediaCodecInfo.getCapabilitiesForType() is replaced for another reason: the engine asks every
  * codec at start, and on some devices with Android 4.1 that crashes in the system's native code.
+ * The answers of HardwareCodecCapabilityUtils are kept: asking took 4.5 of the 6 seconds that the
+ * engine needed to start on a Galaxy S4.
  */
 public abstract class EngineFixes
         implements AsmClassVisitorFactory<InstrumentationParameters.None> {
@@ -38,8 +41,59 @@ public abstract class EngineFixes
             @Override
             public MethodVisitor visitMethod(int access, String name, String descriptor,
                     String signature, String[] exceptions) {
+                final boolean list = "()[Ljava/lang/String;".equals(descriptor)
+                        && ("getDecoderSupportedMimeTypes".equals(name)
+                        || "getSupportedMimeTypesWithAccelInfo".equals(name));
+                final boolean question = "getHWCodecCapability".equals(name)
+                        && "(Ljava/lang/String;Z)Z".equals(descriptor);
                 return new MethodVisitor(api,
                         super.visitMethod(access, name, descriptor, signature, exceptions)) {
+                    /** Starts with "if the answer is known, return it". */
+                    @Override
+                    public void visitCode() {
+                        super.visitCode();
+                        final Label unknown = new Label();
+                        if (list) {
+                            super.visitLdcInsn(name);
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, COMPAT, "knownList",
+                                    "(Ljava/lang/String;)[Ljava/lang/String;", false);
+                            super.visitInsn(Opcodes.DUP);
+                            super.visitJumpInsn(Opcodes.IFNULL, unknown);
+                            super.visitInsn(Opcodes.ARETURN);
+                            super.visitLabel(unknown);
+                            super.visitInsn(Opcodes.POP);
+                        } else if (question) {
+                            super.visitVarInsn(Opcodes.ALOAD, 0);
+                            super.visitVarInsn(Opcodes.ILOAD, 1);
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, COMPAT, "known",
+                                    "(Ljava/lang/String;Z)I", false);
+                            super.visitInsn(Opcodes.DUP);
+                            super.visitJumpInsn(Opcodes.IFLT, unknown);
+                            // Dalvik takes no number for an answer that is yes or no.
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, COMPAT, "yes", "(I)Z",
+                                    false);
+                            super.visitInsn(Opcodes.IRETURN);
+                            super.visitLabel(unknown);
+                            super.visitInsn(Opcodes.POP);
+                        }
+                    }
+
+                    @Override
+                    public void visitInsn(int opcode) {
+                        if (list && opcode == Opcodes.ARETURN) {
+                            super.visitLdcInsn(name);
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, COMPAT, "keep",
+                                    "([Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;",
+                                    false);
+                        } else if (question && opcode == Opcodes.IRETURN) {
+                            super.visitVarInsn(Opcodes.ALOAD, 0);
+                            super.visitVarInsn(Opcodes.ILOAD, 1);
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC, COMPAT, "keep",
+                                    "(ZLjava/lang/String;Z)Z", false);
+                        }
+                        super.visitInsn(opcode);
+                    }
+
                     @Override
                     public void visitMethodInsn(int opcode, String owner, String method,
                             String type, boolean isInterface) {
